@@ -59,8 +59,23 @@ struct MidiInputPortOs : juce::MidiInputCallback{
   {
 
 #if !defined(RELEASE)
-    if (g_t_current_thread_is_RT==R_UNINITIALIZED)
-      g_t_current_thread_is_RT=R_IS_RT;
+    // This thread is shared between MIDI message delivery and ALSA sequencer
+    // housekeeping (port announcements etc.). The housekeeping posts
+    // AsyncUpdater messages to the JUCE message queue, which allocates memory
+    // in JUCE. Mark the thread as RT only while executing Radium's MIDI
+    // callback, so those JUCE-internal allocations are not reported as RT
+    // allocations by the ASAN malloc/free hooks in Qt_Main.cpp.
+    const enum R_thread_is_RT thread_is_RT_before = g_t_current_thread_is_RT;
+    g_t_current_thread_is_RT = R_IS_RT;
+
+    struct RestoreThreadIsRT{
+      enum R_thread_is_RT thread_is_RT_before;
+      ~RestoreThreadIsRT(){
+        g_t_current_thread_is_RT = thread_is_RT_before;
+      }
+    } restore_thread_is_RT = {thread_is_RT_before};
+
+    (void)restore_thread_is_RT;
 #endif
     
     /*
@@ -238,6 +253,21 @@ const symbol_t *MIDI_OS_get_port_name(const char *name_c){
 
   return get_symbol(name.toUTF8());
 }
+
+// Also matches JUCE names whose stored representation has had a
+// "Radium: " prefix removed by MIDI_OS_get_port_name.
+static int find_device_id(const juce::StringArray &devices, const juce::String &name){
+  int device_id = devices.indexOf(name);
+
+  if (device_id >= 0)
+    return device_id;
+
+  for(int i = 0 ; i < devices.size() ; i++)
+    if (name == MIDI_OS_get_port_name(devices[i].toUTF8())->name)
+      return i;
+
+  return -1;
+}
                                         
 radium::MidiOutputPortOs *MIDI_OS_create_output_port(const symbol_t *port_name, bool create_new_if_not_existing){
 
@@ -286,7 +316,7 @@ radium::MidiInputPortOs *MIDI_OS_create_input_port(const symbol_t *port_name, bo
   
   juce::StringArray devices = juce::MidiInput::getDevices();
 
-  int device_id = devices.indexOf(name);
+  int device_id = find_device_id(devices, name);
 
   if (device_id==-1 && !create_new_if_not_existing)
     return NULL;
@@ -311,12 +341,13 @@ radium::MidiInputPortOs *MIDI_OS_create_input_port(const symbol_t *port_name, bo
     
     if (create_new_if_not_existing)
       GFX_Message(NULL, "Error. Unable to open MIDI input device %s.\n", (const char*)name.toUTF8());
-    
-  } else {
-    
-    midi_input_callback->_midi_input->start();
+
+    delete midi_input_callback;
+    return NULL;
 
   }
+
+  midi_input_callback->_midi_input->start();
 
   return midi_input_callback;
 }

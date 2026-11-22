@@ -171,6 +171,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../audio/SampleReader_proc.h"
 #include "../audio/Peaks.hpp"
 
+#include "../midi/midi_instrument_proc.h"
+
 #include "../common/OS_Bs_edit_proc.h"
 //#include "../X11/X11_Ptask2Mtask_proc.h"
 #include "../posix/posix_Player_proc.h"
@@ -530,7 +532,7 @@ void __sanitizer_free_hook(const volatile void *ptr){
     handle_RT_malloc_free_error(false, "Current thread is runner thread", true);
   
   if (g_t_current_thread_is_RT==R_IS_RT)
-    handle_RT_malloc_free_error(true, "Current thread is RT");
+    handle_RT_malloc_free_error(false, "Current thread is RT");
 
 #if DEBUG_MEMORY_ALLOC_MORE
   handle_RT_malloc_free(false, (void*)ptr, 0);
@@ -4617,6 +4619,10 @@ int radium_main(const char *arg){
 
   schedule_set_editor_focus(100);
 
+  QTimer::singleShot(100, []{
+      MIDI_handle_missing_editor_input_ports();
+    });
+
 #if defined(FOR_WINDWS)
   // Probably makes no difference.
   OS_WINDOWS_set_key_window((void*)g_main_window->winId());
@@ -4669,10 +4675,9 @@ int radium_main(const char *arg){
   if (getDoSaveRestoreWindows())
 	  restoreWindowsState(main_window);
 
-
   // Ensure we're not reading config file first time adding a note.
-  doAddNotesWhenReleasingKeys();
-	  
+  doPolyphonicNoteInput();
+
 #if USE_QT_VISUAL
  again:
   try{

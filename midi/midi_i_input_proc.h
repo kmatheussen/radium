@@ -34,12 +34,14 @@ extern LANGSPEC void MIDI_set_record_accurately(bool accurately);
 extern LANGSPEC bool MIDI_get_record_velocity(void);
 extern LANGSPEC void MIDI_set_record_velocity(bool doit);
 
-extern LANGSPEC void MIDI_editor_and_midi_learn_InputMessageHasBeenReceived(const symbol_t *port_name, int cc,int data1,int data2);
+extern LANGSPEC void MIDI_editor_and_midi_learn_InputMessageHasBeenReceived(const symbol_t *port_name, int cc,int data1,int data2, bool is_keyboard);
 
 extern LANGSPEC void MIDI_SetThroughPatch(struct Patch *patch);
 extern LANGSPEC struct Patch *MIDI_GetThroughPatch(void);
 
 extern LANGSPEC void MIDI_HandleInputMessage(void);
+
+extern LANGSPEC void MIDI_set_keybinding_grab_active(bool active);
 
 extern LANGSPEC void MIDI_input_init(void);
 
@@ -65,6 +67,7 @@ struct MidiLearn{
 
   DEFINE_ATOMIC(bool, is_enabled);
   DEFINE_ATOMIC(bool, is_incremental);
+  DEFINE_ATOMIC(double, incremental_speed); // negative means inverted direction
 
 private:
   
@@ -73,7 +76,7 @@ private:
   DEFINE_ATOMIC(int, byte1);
   DEFINE_ATOMIC(int, byte2);
 
-  DEFINE_ATOMIC(int, last_value); // used in incremental mode
+  DEFINE_ATOMIC(double, last_value); // used in incremental mode
   
 public:
 
@@ -85,12 +88,13 @@ public:
     ATOMIC_SET(is_enabled, true);
     ATOMIC_SET(is_learning, true);
     ATOMIC_SET(is_incremental, false);
+    ATOMIC_DOUBLE_SET(incremental_speed, 1.0);
 
     ATOMIC_SET(port_name, NULL);
     ATOMIC_SET(byte1, 0);
     ATOMIC_SET(byte2, 0);
 
-    ATOMIC_SET(last_value, -1);
+    ATOMIC_DOUBLE_SET(last_value, -1.0);
   }
 
   virtual ~MidiLearn() = default; // Crazy c++ stuff. https://www.securecoding.cert.org/confluence/display/cplusplus/OOP52-CPP.+Do+not+delete+a+polymorphic+object+without+a+virtual+destructor
