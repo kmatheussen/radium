@@ -404,6 +404,33 @@ void GFX_update_main_x_splitter_grow_widget(void){
   g_editor->xsplitter_grow_widget->setVisible(!GFX_EditorIsVisible() && !mixer_takes_available_space);
 }
 
+// A hidden splitter child normally gets zero width, but the splitter layout can
+// be left with the old allocation (showing up as an empty gray pane) when the
+// mixer is shown and hidden before the layout has settled. Re-run the splitter
+// and editor layout explicitly, and recalculate the editor track coordinates so
+// the editor track headers are rebuilt for the new editor width.
+void GFX_refresh_editor_layout_after_main_x_splitter_change(void){
+	if (g_editor == NULL)
+		return;
+
+	if (g_editor->xsplitter != NULL)
+		g_editor->xsplitter->refresh();
+
+	if (g_editor->editor_layout_widget != NULL) {
+		QLayout *layout = g_editor->editor_layout_widget->layout();
+		if (layout != NULL)
+			layout->activate();
+	}
+
+	if (g_editor->header_widget != NULL)
+		g_editor->header_widget->updateGeometry();
+
+	if (root != NULL && root->song != NULL && root->song->tracker_windows != NULL) {
+		calculateNewWindowWidthAndHeight(root->song->tracker_windows);
+		root->song->tracker_windows->must_redraw = true;
+	}
+}
+
 void GFX_ShowEditor(void){
   if (sequencerInFullMode() && !sequencerInWindow()){
     setSequencerInFullMode(false);    
@@ -1020,14 +1047,14 @@ void SetupMainWindow(void){
     // hamburger button with a pulsing highlight and show a hint pointing at it. This is to
     // make new (and older) users discover that the program has menus.
     if (hamburger_button != NULL
-        && SETTINGS_read_bool("show_main_menu_bar", false)==false
+        && SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
         && SETTINGS_read_bool("main_menu_popup_has_been_opened", false)==false)
     {
       hamburger_button->set_attention(true);
 
       QTimer::singleShot(1500, hamburger_button, [hamburger_button](){
         if (SETTINGS_read_bool("main_menu_popup_has_been_opened", false)==false
-            && SETTINGS_read_bool("show_main_menu_bar", false)==false
+            && SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
             && hamburger_button->isVisible())
         {
           const QPoint pos = hamburger_button->mapToGlobal(QPoint(0, 0));
@@ -1079,7 +1106,7 @@ void SetupMainWindow(void){
 
   mainLayout->insertWidget(0, menubar_container, 0); // position 0, stretch 1.
 
-  if (SETTINGS_read_bool("show_main_menu_bar", false)==false)
+  if (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false)
     GFX_HideMenu(NULL);
 
   
@@ -1419,13 +1446,15 @@ static int show_gfx_message(vector_t *buttons, bool program_state_is_valid, QStr
   QAbstractButton *clicked_button = msgBox->clickedButton();
 
   if (buttons != NULL) {
-    for(int i=0;i<buttons->num_elements;i++)
-      if(QString((char*)buttons->elements[i])==clicked_button->text()) // This will probably fail if that buggy KDE library is loaded.
-        return i;
+    if (clicked_button != NULL) {
+      for(int i=0;i<buttons->num_elements;i++)
+        if(QString((char*)buttons->elements[i])==clicked_button->text()) // This will probably fail if that buggy KDE library is loaded.
+          return i;
 
-    for(int i=0;i<buttons->num_elements;i++)
-      if(QString((char*)buttons->elements[i]).contains(clicked_button->text())) // Workaround for buggy KDE library. Not a good workaround though.
-        return i;
+      for(int i=0;i<buttons->num_elements;i++)
+        if(QString((char*)buttons->elements[i]).contains(clicked_button->text())) // Workaround for buggy KDE library. Not a good workaround though.
+          return i;
+    }
 
     fprintf(stderr,"******************** \n\n\n\n  ******************* \n\n\n ******** Somethings not working in GFX_Message *************** \n\n\n");
 

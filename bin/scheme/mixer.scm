@@ -196,15 +196,6 @@
    "Help keybindings" show-keybinding-help-window
    ))
 
-(define (FROM_C-show-mixer-help-popup-menu)
-  (popup-menu
-   (get-keybinding-configuration-popup-menu-entries "ra:show-mixer-help-window"
-                                                    '()
-                                                    "FOCUS_MIXER")
-   "-------------"
-   "Help keybindings" show-keybinding-help-window
-   ))
-
 (define (FROM_C-show-mixer-ratio13-popup-menu)
   (popup-menu
    (get-keybinding-configuration-popup-menu-entries "ra:eval-scheme"
@@ -264,6 +255,18 @@
    (get-keybinding-configuration-popup-menu-entries "ra:gui_set-num-rows-in-mixer-strips"
                                                     '(4)
                                                     "FOCUS_MIXER")
+   "-------------"
+   "Help keybindings" show-keybinding-help-window
+   ))
+
+(define (FROM_C-show-mixer-all-strips-width-popup-menu)
+  (popup-menu
+   (get-keybinding-configuration-popup-menu-entries :ra-funcname "make-all-mixer-strips-wide"
+                                                    :focus-keybinding "FOCUS_MIXER"
+                                                    :display-name "widen all mixer strips")
+   (get-keybinding-configuration-popup-menu-entries :ra-funcname "make-no-mixer-strips-wide"
+                                                    :focus-keybinding "FOCUS_MIXER"
+                                                    :display-name "narrow all mixer strips")
    "-------------"
    "Help keybindings" show-keybinding-help-window
    ))

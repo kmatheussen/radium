@@ -140,6 +140,46 @@ build_faust() {
 		#echo "PATH: $PATH"
 	fi
 	
+	# LLVM's static component libraries include libLLVMLineEditor.a, which uses
+	# libedit. Some distributions build LLVM with editline support but forget to
+	# report -ledit in "llvm-config --system-libs" (e.g. the llvm21 RPMs on
+	# AlmaLinux/RHEL). Without it, linking the faust binary fails with undefined
+	# references to el_set()/history, and libfaust.so is created with unresolved
+	# el_*/history symbols, so Radium cannot load it either. Add -ledit ourselves
+	# when llvm-config doesn't provide it and libedit can be linked.
+	FAUST_LLVM_LDFLAGS=""
+	if ! is_0 $FAUST_USES_LLVM ; then
+		if ! ${LLVM_CONFIG_BIN} --system-libs 2> /dev/null | grep -q -- "-ledit" ; then
+			if printf 'int main(void) { return 0; }\n' | $DASCC -x c - -ledit -o /dev/null > /dev/null 2>&1 ; then
+				echo "Note: llvm-config does not report -ledit, but libedit is available. Adding it to the faust link."
+				FAUST_LLVM_LDFLAGS="-DCMAKE_CXX_STANDARD_LIBRARIES=-ledit"
+			fi
+		fi
+
+		# libfaust.so embeds a *static* LLVM, and LLVM marks its public symbols
+		# with default visibility. A plain link therefore exports all of them
+		# (~39k symbols, including globals such as llvm::KnownAssumptionStrings
+		# and class destructors such as llvm::TensorSpec::~TensorSpec()) from
+		# libfaust.so, and they interpose with any other LLVM in the host
+		# process. Hosts do load another LLVM: Mesa's llvmpipe/lavapipe drivers
+		# link the system libLLVM.so, so any program that opens a GL or Vulkan
+		# context while libfaust is loaded ends up with two LLVM copies in one
+		# process. Symbols then resolve to whichever copy came first, so e.g. an
+		# object constructed by one copy is destroyed through the other copy's
+		# destructor: double frees and heap corruption, observed as a crash in
+		# libfaust's static destructors at exit (in llvm::KnownAssumptionStrings'
+		# StringMap, or llvm::TensorSpec's destructor).
+		#
+		# --exclude-libs,ALL makes the symbols that come from the static LLVM
+		# archives local to libfaust.so, so its LLVM stays private. libfaust's
+		# own API is compiled from object files (not archives) and stays
+		# exported. macOS dylibs use two-level namespaces and cannot interpose
+		# this way, and the flag is ELF-only.
+		if [ "$(uname -s)" = "Linux" ] ; then
+			FAUST_LLVM_LDFLAGS="$FAUST_LLVM_LDFLAGS -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL"
+		fi
+	fi
+
 	# Use all CPUs when building faust.
 	JOBS=$(nproc)
 	
@@ -149,7 +189,7 @@ build_faust() {
 	echo "\n\nNote: Faust might fail if built with gcc. To work around that, simply build faust with clang instead, temporarily setting RADIUM_USE_CLANG=1 only when building faust.\n\n"
 	
 	# release build
-	BUILDOPT="--config Release -j${JOBS}" VERBOSE=1 CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS" CMAKEOPT="-DCMAKE_BUILD_TYPE=Release -DSELF_CONTAINED_LIBRARY=on -DCMAKE_CXX_COMPILER=`which $DASCXX` -DCMAKE_C_COMPILER=`which $DASCC` $DARWIN_CMAKEOPT" make most
+	BUILDOPT="--config Release -j${JOBS}" VERBOSE=1 CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS" CMAKEOPT="-DCMAKE_BUILD_TYPE=Release -DSELF_CONTAINED_LIBRARY=on -DCMAKE_CXX_COMPILER=`which $DASCXX` -DCMAKE_C_COMPILER=`which $DASCC` $DARWIN_CMAKEOPT $FAUST_LLVM_LDFLAGS" make most
 	
 	if ! is_0 $FAUST_USES_LLVM ; then
 		export PATH=$ORGTEMPPATH
