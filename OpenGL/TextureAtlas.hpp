@@ -30,6 +30,7 @@ class TextureAtlasBackend
 		
 		int _char_width = 0;
 		int _char_height = 0;
+		int _baseline = 0;
 		int _logical_char_width = 0;
 		
 		QMap<char, UVs> _char_uvs;
@@ -218,6 +219,7 @@ private:
 		
 		int real_width = metrics.horizontalAdvance("#"); //(void)real_width;
 		d._char_height = metrics.height();
+		d._baseline = metrics.ascent();
 		d._char_width = real_width; //char_height;
 
         int atlasWidth = d._num_columns * d._char_width;
@@ -252,7 +254,14 @@ private:
             int y = row * d._char_height;
             
             QRect rect(x, y, d._char_width, d._char_height);
-            painter.drawText(rect, Qt::AlignBottom, QString(g_supportedChars[i]));
+
+            // Draw with an explicit baseline instead of using Qt's rectangle
+            // alignment. Qt's AlignBottom calculation differs between font
+            // backends, which made text on macOS appear too low.
+            painter.save();
+            painter.setClipRect(rect);
+            painter.drawText(QPoint(x, y + d._baseline), QString(g_supportedChars[i]));
+            painter.restore();
             
             float u0 = (float)(x + 0.5f) / atlasWidth;
             float v0 = (float)(y + 0.5f) / atlasHeight;
