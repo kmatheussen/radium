@@ -762,7 +762,7 @@ OBJ14=$(T)disk_midi_fx.o $(T)disk_midi_instrument.o $(T)midi_fx.o $(T)midi_instr
 OBJ_FAUST=$(T)zita_rev.o $(T)stk_flute.o $(T)stk_bowed.o $(T)stk_blow_bottle.o $(T)stk_bass.o $(T)stk_blow_hole.o $(T)stk_brass.o $(T)stk_clarinet.o $(T)stk_flute_stk.o $(T)stk_glass_harmonica.o $(T)stk_harpsi.o $(T)stk_modal_bar.o $(T)stk_NLF_eks.o $(T)stk_NLF_fm.o $(T)stk_piano.o $(T)stk_saxophony.o $(T)stk_sitar.o $(T)stk_tibetan_bowl.o $(T)stk_tuned_bar.o $(T)stk_uni_bar.o $(T)stk_voice_form.o $(T)faust_tapiir.o $(T)faust_system_eq.o $(T)faust_system_tremolo.o $(T)faust_system_lowpass.o $(T)faust_system_highpass.o $(T)faust_system_lowshelf.o $(T)faust_system_highshelf.o $(T)faust_multibandcomp.o
 
 #AUDIO
-OBJ_AUDIO=$(T)audio_instrument.o $(T)SoundProducer.o $(T)AudioBuffer.o $(T)Jack_plugin.o $(T)find_jack_library.o $(T)Faust_plugins.o $(T)Faust_dev2.o $(T)Faust2_compile.o $(T)Faust2_llm_lint.o $(T)Bus_plugins.o $(T)Timeskew_plugin.o $(T)Patchbay_plugin.o $(T)MidiMessages_plugin.o $(T)VST_plugins.o $(T)Ladspa_plugins.o $(T)Sampler_plugin.o $(T)SampleRecorder.o $(T)SampleReader.o $(T)Seqtrack_plugin.o $(T)FluidSynth_plugin.o $(T)Pd_plugin.o $(T)Pd_plugin2.o $(T)Pd_plugin_common.o $(T)Modulator_plugin.o $(T)SendReceive_plugins.o $(T)SoundPluginRegistry.o $(T)SoundPlugin.o $(T)AudioMeterPeaks.o $(T)Peaks.o $(T)Fade.o $(T)Mixer.o $(T)get_windows_commandlines.o $(T)Envelope.o $(T)Resampler.o $(T)SoundFonts.o $(T)Presets.o $(T)undo_audio_effect.o $(T)undo_connection_enabled.o $(T)undo_audio_connection_gain.o $(T)undo_pd_controllers.o $(T)undo_plugin_state.o $(T)SoundfileSaver.o $(T)system_compressor_wrapper.o $(T)KillJackd.o $(T)SF.o $(T)RIFF.o
+OBJ_AUDIO=$(T)audio_instrument.o $(T)SoundProducer.o $(T)AudioBuffer.o $(T)Jack_plugin.o $(T)find_jack_library.o $(T)Faust_plugins.o $(T)Faust_dev2.o $(T)Faust2_compile.o $(T)Faust2_llm_lint.o $(T)Faust_compile_cache.o $(T)Bus_plugins.o $(T)Timeskew_plugin.o $(T)Patchbay_plugin.o $(T)MidiMessages_plugin.o $(T)VST_plugins.o $(T)Ladspa_plugins.o $(T)Sampler_plugin.o $(T)SampleRecorder.o $(T)SampleReader.o $(T)Seqtrack_plugin.o $(T)FluidSynth_plugin.o $(T)Pd_plugin.o $(T)Pd_plugin2.o $(T)Pd_plugin_common.o $(T)Modulator_plugin.o $(T)SendReceive_plugins.o $(T)SoundPluginRegistry.o $(T)SoundPlugin.o $(T)AudioMeterPeaks.o $(T)Peaks.o $(T)Fade.o $(T)Mixer.o $(T)get_windows_commandlines.o $(T)Envelope.o $(T)Resampler.o $(T)SoundFonts.o $(T)Presets.o $(T)undo_audio_effect.o $(T)undo_connection_enabled.o $(T)undo_audio_connection_gain.o $(T)undo_pd_controllers.o $(T)undo_plugin_state.o $(T)SoundfileSaver.o $(T)system_compressor_wrapper.o $(T)KillJackd.o $(T)SF.o $(T)RIFF.o
 
 # The Pd2 instrument links the libpds wrapper directly into the Radium binary.
 ifneq (,$(findstring -DWITH_PD2,$(OS_OPTS)))
@@ -2520,15 +2520,18 @@ endif
 
 
 
-$(T)Faust_plugins.o: audio/Faust_plugins.cpp audio/Faust_factory_factory.cpp $(FAUST_DEPENDENCIES) audio/Faust_plugins_template.cpp audio/Faust_plugins_template1.cpp audio/Faust_plugins_template2.cpp audio/mfaustqt2.cpp
+$(T)Faust_plugins.o: audio/Faust_plugins.cpp audio/Faust_factory_factory.cpp audio/Faust_compile_cache.hpp $(FAUST_DEPENDENCIES) audio/Faust_plugins_template.cpp audio/Faust_plugins_template1.cpp audio/Faust_plugins_template2.cpp audio/mfaustqt2.cpp
 	$(MOC) audio/Faust_factory_factory.cpp >audio/mFaust_factory_factory.cpp
 	$(CCC2) $(FAUST_OPTS) $(LLVM_OPTS) $(QT_CFLAGS) -DDSP_NAME="\"FaustDev\"" audio/Faust_plugins.cpp $(NOSHORTEN64TO32FLAG) $(BOOST_INCLUDE) # Qt 5.5 headers (which we use for qtwebkit) needs -Wno-shorten-64-to-32 flag.
 
-$(T)Faust_dev2.o: audio/Faust_dev2.cpp audio/SubBlockNoteCollector.h audio/Faust_dev2_poly.h audio/Faust_dev2_default.hpp audio/Faust2_compile.hpp audio/Faust2_llm_lint.hpp
+$(T)Faust_dev2.o: audio/Faust_dev2.cpp audio/SubBlockNoteCollector.h audio/Faust_dev2_poly.h audio/Faust_dev2_default.hpp audio/Faust2_compile.hpp audio/Faust2_llm_lint.hpp audio/Faust_compile_cache.hpp
 	$(CCC2) $(FAUST_OPTS) $(LLVM_OPTS) $(QT_CFLAGS) audio/Faust_dev2.cpp $(BOOST_INCLUDE)
 
-$(T)Faust2_compile.o: audio/Faust2_compile.cpp audio/Faust2_compile.hpp
+$(T)Faust2_compile.o: audio/Faust2_compile.cpp audio/Faust2_compile.hpp audio/Faust_compile_cache.hpp
 	$(CCC2) $(FAUST_OPTS) $(LLVM_OPTS) $(QT_CFLAGS) audio/Faust2_compile.cpp $(BOOST_INCLUDE)
+
+$(T)Faust_compile_cache.o: audio/Faust_compile_cache.cpp audio/Faust_compile_cache.hpp
+	$(CCC2) $(FAUST_OPTS) $(LLVM_OPTS) $(QT_CFLAGS) audio/Faust_compile_cache.cpp $(BOOST_INCLUDE)
 
 $(T)Faust2_llm_lint.o: audio/Faust2_llm_lint.cpp audio/Faust2_llm_lint.hpp
 	$(CCC2) $(FAUST_OPTS) $(LLVM_OPTS) $(QT_CFLAGS) audio/Faust2_llm_lint.cpp $(BOOST_INCLUDE)

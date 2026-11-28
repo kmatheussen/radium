@@ -573,7 +573,7 @@ struct FaustResultSvgView
 	bool fix_mouseReleaseEvent(radium::MouseCycleEvent &event) override
 	{
 		auto *qevent = event.get_qtevent();
-		
+
 		if (qevent)
 		{
 			bool link_clicked = false;
@@ -674,7 +674,10 @@ struct FaustResultSvgView
 
 		QSvgWidget::paintEvent(event);
 
-		if (_url.isEmpty() || renderer() == nullptr)
+		if (_url.isEmpty() || !QFile::exists(_url.toLocalFile()))
+			return;
+
+		if (renderer() == nullptr)
 			return;
 
 		QSize sz = size();
