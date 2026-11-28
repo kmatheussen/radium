@@ -1325,16 +1325,14 @@ static int get_legacy_color_pass(enum ColorNums colornum)
 	if (colornum == MENU_SEARCH_COLOR_NUM)
 		return 2; // Added later, comes after MENU_CURRENT_ENTRY_COLOR_NUM.
 
-<<<<<<< HEAD
-	if (colornum == INSTRUMENT_LLM_BACKGROUND_COLOR_NUM)
-		return 3; // Added later, must not shift the legacy enum order.
-=======
 	if (colornum == POLYPHONIC_INPUT_COLOR_NUM)
 		return 2; // Added later, comes after all legacy colors.
 
 	if (colornum == EDIT_MODE_COLOR_NUM)
 		return 2; // Added later, comes after all legacy colors.
->>>>>>> origin/master
+
+	if (colornum == INSTRUMENT_LLM_BACKGROUND_COLOR_NUM)
+		return 3; // Added later, must not shift the legacy enum order.
 
 	return 0;
 }
