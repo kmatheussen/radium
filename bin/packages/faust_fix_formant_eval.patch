@@ -1,0 +1,140 @@
+# Reduce the Faust graph size for pm.SFFormantModelBP (used by the Voice
+# instrument in Poptikus). formantFilterBP interpolated all 25 formant values
+# (5 voice types x 5 vowels) even when voiceType is a compile-time constant,
+# and the model instantiates 15 interpolations (5 formants x 3 parameters)
+# per voice. The resulting bpf chains made Voice take ~6.5 s to compile with
+# the LLVM backend. Dispatch on a constant voiceType and interpolate only the
+# five values for that voice type; the generic rule is unchanged for a
+# voiceType signal. g(0) was missing the last five (all 1) entries, which bpf
+# clamped to the last value, so append them to keep the sliced form equivalent.
+--- libraries/physmodels.lib.orig
++++ libraries/physmodels.lib
+@@ -3971,7 +3971,7 @@
+         3900,3600,3900,3800,3800,2900,3200,3250,2800,2900); // formant 3 freqs
+     f(4) = (4950,4950,4950,4950,4950,2750,3100,3340,2900,2950,3350,3300,3590,3300,3400,
+         4950,4950,4950,4950,4950,3250,3580,3540,3000,3300); // formant 4 freqs
+-    g(0) = (1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1); // formant 0 gains
++    g(0) = (1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1); // formant 0 gains
+     g(1) = (0.630957,0.063096,0.100000,0.354813,0.251189,0.446684,0.251189,0.031623,
+         0.281838,0.100000,0.501187,0.199526,0.063096,0.316228,0.100000,
+         0.501187,0.100000,0.251189,0.281838,0.158489,0.501187,0.199526,0.177828,
+@@ -4463,6 +4463,64 @@
+ // formantFilterBP_test = os.osc(110) : pm.formantFilterBP(0, 0, 5, 0, 200);
+ // ```
+ //--------------------------------------
++// When voiceType is a compile-time constant, interpolate only the five
++// values for that voice type instead of the whole 25-value list. The
++// generic rule below is kept for a voiceType signal.
++formantFilterBP(0,vowel,5,i,freq) =
++    fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),formantGain(i))
++with {
++    _f(i) = (ba.take(1,formantValues.f(i)),ba.take(2,formantValues.f(i)),ba.take(3,formantValues.f(i)),ba.take(4,formantValues.f(i)),ba.take(5,formantValues.f(i)));
++    _g(i) = (ba.take(1,formantValues.g(i)),ba.take(2,formantValues.g(i)),ba.take(3,formantValues.g(i)),ba.take(4,formantValues.g(i)),ba.take(5,formantValues.g(i)));
++    _bw(i) = (ba.take(1,formantValues.bw(i)),ba.take(2,formantValues.bw(i)),ba.take(3,formantValues.bw(i)),ba.take(4,formantValues.bw(i)),ba.take(5,formantValues.bw(i)));
++    formantFreq(i) = ba.listInterp(_f(i),vowel) : autobendFreq(i,freq,0);
++    formantGain(i) = ba.listInterp(_g(i),vowel) : vocalEffort(freq,voiceGender(0));
++    formantBw(i) = ba.listInterp(_bw(i),vowel);
++};
++
++formantFilterBP(1,vowel,5,i,freq) =
++    fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),formantGain(i))
++with {
++    _f(i) = (ba.take(6,formantValues.f(i)),ba.take(7,formantValues.f(i)),ba.take(8,formantValues.f(i)),ba.take(9,formantValues.f(i)),ba.take(10,formantValues.f(i)));
++    _g(i) = (ba.take(6,formantValues.g(i)),ba.take(7,formantValues.g(i)),ba.take(8,formantValues.g(i)),ba.take(9,formantValues.g(i)),ba.take(10,formantValues.g(i)));
++    _bw(i) = (ba.take(6,formantValues.bw(i)),ba.take(7,formantValues.bw(i)),ba.take(8,formantValues.bw(i)),ba.take(9,formantValues.bw(i)),ba.take(10,formantValues.bw(i)));
++    formantFreq(i) = ba.listInterp(_f(i),vowel) : autobendFreq(i,freq,1);
++    formantGain(i) = ba.listInterp(_g(i),vowel) : vocalEffort(freq,voiceGender(1));
++    formantBw(i) = ba.listInterp(_bw(i),vowel);
++};
++
++formantFilterBP(2,vowel,5,i,freq) =
++    fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),formantGain(i))
++with {
++    _f(i) = (ba.take(11,formantValues.f(i)),ba.take(12,formantValues.f(i)),ba.take(13,formantValues.f(i)),ba.take(14,formantValues.f(i)),ba.take(15,formantValues.f(i)));
++    _g(i) = (ba.take(11,formantValues.g(i)),ba.take(12,formantValues.g(i)),ba.take(13,formantValues.g(i)),ba.take(14,formantValues.g(i)),ba.take(15,formantValues.g(i)));
++    _bw(i) = (ba.take(11,formantValues.bw(i)),ba.take(12,formantValues.bw(i)),ba.take(13,formantValues.bw(i)),ba.take(14,formantValues.bw(i)),ba.take(15,formantValues.bw(i)));
++    formantFreq(i) = ba.listInterp(_f(i),vowel) : autobendFreq(i,freq,2);
++    formantGain(i) = ba.listInterp(_g(i),vowel) : vocalEffort(freq,voiceGender(2));
++    formantBw(i) = ba.listInterp(_bw(i),vowel);
++};
++
++formantFilterBP(3,vowel,5,i,freq) =
++    fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),formantGain(i))
++with {
++    _f(i) = (ba.take(16,formantValues.f(i)),ba.take(17,formantValues.f(i)),ba.take(18,formantValues.f(i)),ba.take(19,formantValues.f(i)),ba.take(20,formantValues.f(i)));
++    _g(i) = (ba.take(16,formantValues.g(i)),ba.take(17,formantValues.g(i)),ba.take(18,formantValues.g(i)),ba.take(19,formantValues.g(i)),ba.take(20,formantValues.g(i)));
++    _bw(i) = (ba.take(16,formantValues.bw(i)),ba.take(17,formantValues.bw(i)),ba.take(18,formantValues.bw(i)),ba.take(19,formantValues.bw(i)),ba.take(20,formantValues.bw(i)));
++    formantFreq(i) = ba.listInterp(_f(i),vowel) : autobendFreq(i,freq,3);
++    formantGain(i) = ba.listInterp(_g(i),vowel) : vocalEffort(freq,voiceGender(3));
++    formantBw(i) = ba.listInterp(_bw(i),vowel);
++};
++
++formantFilterBP(4,vowel,5,i,freq) =
++    fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),formantGain(i))
++with {
++    _f(i) = (ba.take(21,formantValues.f(i)),ba.take(22,formantValues.f(i)),ba.take(23,formantValues.f(i)),ba.take(24,formantValues.f(i)),ba.take(25,formantValues.f(i)));
++    _g(i) = (ba.take(21,formantValues.g(i)),ba.take(22,formantValues.g(i)),ba.take(23,formantValues.g(i)),ba.take(24,formantValues.g(i)),ba.take(25,formantValues.g(i)));
++    _bw(i) = (ba.take(21,formantValues.bw(i)),ba.take(22,formantValues.bw(i)),ba.take(23,formantValues.bw(i)),ba.take(24,formantValues.bw(i)),ba.take(25,formantValues.bw(i)));
++    formantFreq(i) = ba.listInterp(_f(i),vowel) : autobendFreq(i,freq,4);
++    formantGain(i) = ba.listInterp(_g(i),vowel) : vocalEffort(freq,voiceGender(4));
++    formantBw(i) = ba.listInterp(_bw(i),vowel);
++};
++
+ formantFilterBP(voiceType,vowel,nFormants,i,freq) =
+     fi.resonbp(formantFreq(i),formantFreq(i)/formantBw(i),
+            formantGain(i))
+@@ -4605,6 +4663,12 @@
+ // formantFilterbankBP_test = os.osc(110) : pm.formantFilterbankBP(0, 0, 200);
+ // ```
+ //--------------------------------------
++formantFilterbankBP(0,vowel,freq) = _ <: par(i,5,formantFilterBP(0,vowel,5,i,freq)) :> _;
++formantFilterbankBP(1,vowel,freq) = _ <: par(i,5,formantFilterBP(1,vowel,5,i,freq)) :> _;
++formantFilterbankBP(2,vowel,freq) = _ <: par(i,5,formantFilterBP(2,vowel,5,i,freq)) :> _;
++formantFilterbankBP(3,vowel,freq) = _ <: par(i,5,formantFilterBP(3,vowel,5,i,freq)) :> _;
++formantFilterbankBP(4,vowel,freq) = _ <: par(i,5,formantFilterBP(4,vowel,5,i,freq)) :> _;
++
+ formantFilterbankBP(voiceType,vowel,freq) =
+ formantFilterbank(voiceType,vowel,formantFilterBP,freq);
+ 
+@@ -4753,6 +4817,41 @@
+ // SFFormantModelBP_test = pm.SFFormantModelBP(0, 0, 0.2, 220, 0.7);
+ // ```
+ //---------------------------------------
++SFFormantModelBP(0,vowel,exType,freq,gain) =
++    excitation : formantFilterbankBP(0,vowel,freq)
++with {
++    breath = no.noise;
++    excitation = (os.sawtooth(freq)*(1-exType) + breath*exType) * gain;
++};
++
++SFFormantModelBP(1,vowel,exType,freq,gain) =
++    excitation : formantFilterbankBP(1,vowel,freq)
++with {
++    breath = no.noise;
++    excitation = (os.sawtooth(freq)*(1-exType) + breath*exType) * gain;
++};
++
++SFFormantModelBP(2,vowel,exType,freq,gain) =
++    excitation : formantFilterbankBP(2,vowel,freq)
++with {
++    breath = no.noise;
++    excitation = (os.sawtooth(freq)*(1-exType) + breath*exType) * gain;
++};
++
++SFFormantModelBP(3,vowel,exType,freq,gain) =
++    excitation : formantFilterbankBP(3,vowel,freq)
++with {
++    breath = no.noise;
++    excitation = (os.sawtooth(freq)*(1-exType) + breath*exType) * gain;
++};
++
++SFFormantModelBP(4,vowel,exType,freq,gain) =
++    excitation : formantFilterbankBP(4,vowel,freq)
++with {
++    breath = no.noise;
++    excitation = (os.sawtooth(freq)*(1-exType) + breath*exType) * gain;
++};
++
+ SFFormantModelBP(voiceType,vowel,exType,freq,gain) =
+ SFFormantModel(voiceType,vowel,exType,freq,gain,os.sawtooth(freq),
+ formantFilterbankBP,0);

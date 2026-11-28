@@ -77,7 +77,8 @@ dsp_factory *create_factory(const FaustDev2CompileConfig &config,
 #endif
                             interpreter_dsp_factory **out_interp_factory,
                             MyQTemporaryDir **out_svg_dir,
-                            FaustDev2SoundfileData **out_soundfile_data);
+                            FaustDev2SoundfileData **out_soundfile_data,
+                            bool generate_svg = true);
 
 bool FAUST2_compile_check(const FaustDev2CompileConfig &config,
                           int optlevel,

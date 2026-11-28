@@ -24,7 +24,7 @@ CPPFLAGS := -std=gnu++20 -fPIC -D__STDC_FORMAT_MACROS=1 -DUSE_QT4 -DUSE_QT5 -DFO
 
 LDFLAGS := -L$(FAUSTLIBDIR) -lfaust $(SNDFILE_LIBS) $(QT_LIBS) -Wl,-rpath,$(FAUSTLIBDIR_ABS)
 
-OBJECTS := main.o radium_env.o Faust2_compile.o Faust2_llm_lint.o
+OBJECTS := main.o radium_env.o Faust2_compile.o Faust2_llm_lint.o Faust_compile_cache.o
 
 all: faust_llm_test
 
@@ -35,6 +35,9 @@ faust_llm_test: $(OBJECTS)
 	$(CXX) $(CPPFLAGS) $(OPTFLAGS) -MMD -MP -c $< -o $@
 
 Faust2_compile.o: $(ROOT)/audio/Faust2_compile.cpp
+	$(CXX) $(CPPFLAGS) $(OPTFLAGS) -MMD -MP -c $< -o $@
+
+Faust_compile_cache.o: $(ROOT)/audio/Faust_compile_cache.cpp
 	$(CXX) $(CPPFLAGS) $(OPTFLAGS) -MMD -MP -c $< -o $@
 
 Faust2_llm_lint.o: $(ROOT)/audio/Faust2_llm_lint.cpp

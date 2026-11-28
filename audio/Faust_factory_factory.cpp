@@ -9,11 +9,12 @@
 #include "../common/OS_rosetta.h"
 #include "../common/OS_vm.h"
 
+#include "Faust_compile_cache.hpp"
+
 #define U_MUTEX false
 static radium::Mutex g_faust_mutex; // U_MUTEX is false, so this mutex is compiled out. Thread safety relies on startMTDSPFactories(), which locks the Faust API (both llvm and interpreter factories) via LOCK_API.
 //radium::Mutex fff_mutex; // Must be obtained when using the factory. (Not necessary, faust has its own lock)
 
-#define COMPILE_SVG_IN_PARALLEL 0 // Setting this one to 1 is currently a lot slower. The reason is that Faust uses a common lock around all API functions (so it's not running in parallell anyway), plus that generating C++ code takes a lot of time.
 
 
 /*
@@ -231,44 +232,6 @@ namespace{
       return svg_dir;
     }
 
-#if COMPILE_SVG_IN_PARALLEL
-    MyQTemporaryDir *create_svg(const CompileOptions &opts, QString &error_message) const {
-
-      radium::ArgsCreator args;
-      args.push_back("-o");
-      args.push_back("cppsource.cpp");
-      args.push_back(options.split("\n", Qt::SkipEmptyParts));
-
-      MyQTemporaryDir *svg_dir = create_svg_dir(args, error_message);
-      if (svg_dir==NULL)
-        return NULL;
-
-      std::string error_message2;
-      printf("\n\n   Starting to create aux\n");
-      double time = TIME_get_ms();
-      if (generateAuxFilesFromString(
-                                     "FaustDev",
-                                     opts.code.toUtf8().constData(),
-                                     args.get_argc(),
-                                     args.get_argv(),
-                                     error_message2
-                                     )
-          ==false
-          )
-        {          
-          error_message = QString("Unable to create svg: %1").arg(error_message2.c_str());
-          delete svg_dir;
-          return NULL;
-        }
-
-      printf("   Aux created %f\n\n\n\n", (TIME_get_ms() - time) / 1000.0);
-      
-      //fprintf(stderr,"   SVG tempdir: -%s-. Error: %s\n", args.argv[2], error_message.c_str());
-
-      return svg_dir;
-    }
-#endif
-
     QString create_reply_data(FFF_Reply &reply) const {
       R_ASSERT(U_MUTEX==0 || g_faust_mutex.is_locked());
 
@@ -328,6 +291,8 @@ namespace{
     // Check atan2! Opt seems to not work.
 
     QString create_reply_factory(const CompileOptions &opts, FFF_Reply &reply, MyQTemporaryDir* &svg_dir) const {
+      svg_dir = NULL;
+
       radium::ArgsCreator args;
       args.push_back(opts.options.split("\n", Qt::SkipEmptyParts));
 #if 0 // __WIN32 && !_WIN64
@@ -335,20 +300,6 @@ namespace{
       args.push_back(OS_get_full_program_file_path("llvm_math.ll"));
 #endif
 
-#if !COMPILE_SVG_IN_PARALLEL
-      {
-        QString error_message;
-        
-        svg_dir = create_svg_dir(args, error_message);
-        if (svg_dir==NULL){
-          R_ASSERT(error_message != "");
-          return error_message;
-        }
-
-        
-      }
-#endif
- 
       {
         QString overlay_error;
         QString overlay_dir = radium::faust_get_sample_rate_overlay_dir(opts.options.split("\n", Qt::SkipEmptyParts),
@@ -361,7 +312,76 @@ namespace{
         }
       }
 
+      QByteArray target;
+      if (!opts.use_interpreter) {
+#if FOR_WINDOWS
+  #if _WIN64
+        target = "x86_64-w64-windows-gnu"; // clang -target $P -v 2>&1 | grep Target
+  #else
+        target = "i686-w64-windows-gnu";
+  #endif
+#elif FOR_LINUX
+        target = "x86_64-pc-linux-gnu";
+#elif FOR_MACOSX
+        target = MACOS_LLVM_TARGET;
+#else
+#error "error"
+#endif
+      }
+
+      QString cache_key;
+      if (FAUST_cache_is_enabled())
+        cache_key = FAUST_cache_key(opts.code,
+                                    opts.options,
+                                    QCoreApplication::applicationDirPath(),
+                                    opts.use_interpreter,
+                                    opts.optlevel,
+                                    (int)MIXER_get_sample_rate(),
+                                    QString::fromUtf8(target));
+
       std::string error_message;
+      QString svg_error_message;
+
+      // The SVG is generated as part of the factory compile. A cached factory
+      // is only usable if its SVG directory is cached too; old cache entries
+      // without an SVG are treated as a miss and recompiled once.
+      bool cache_svg_hit = false;
+      if (!cache_key.isEmpty()) {
+        svg_dir = FAUST_cache_read_svg(cache_key, svg_error_message);
+        cache_svg_hit = svg_dir != NULL;
+      }
+
+      if (cache_svg_hit) {
+        if (opts.use_interpreter)
+          reply.interpreter_factory = FAUST_cache_read_interpreter(cache_key, error_message);
+        else {
+#if defined(WITHOUT_LLVM_IN_FAUST_DEV)
+          R_ASSERT(false);
+          delete svg_dir;
+          svg_dir = NULL;
+          return "Compilation error";
+#else
+          reply.llvm_factory = FAUST_cache_read_llvm(cache_key,
+                                                     QString::fromUtf8(target),
+                                                     opts.optlevel,
+                                                     error_message);
+#endif
+        }
+
+        if (opts.use_interpreter)
+          reply.factory = reply.interpreter_factory;
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+        else
+          reply.factory = reply.llvm_factory;
+#endif
+
+        if (reply.factory == NULL) {
+          delete svg_dir;
+          svg_dir = NULL;
+          cache_svg_hit = false;
+          error_message.clear();
+        }
+      }
 
       radium::ScopedDenormalsDisabled disable_denormals;
 
@@ -369,64 +389,65 @@ namespace{
       
       //printf("\n\n   Starting to create factory %s.  \n\n Optlevel: %d\n\n",code.toUtf8().constData(),optlevel);
       double time = TIME_get_ms();
-      reply.factory = NULL;
-      /*
-      create_svg(code, options, reply);
-      reply.svg_dir = NULL;
-      return false;
-      */
-      if (opts.use_interpreter) {
-        /*
-        for(int i=0;i<args.get_argc();i++)
-          printf("%d: \"%s\"\n",i, args.get_argv()[i]);
-        */
-        reply.interpreter_factory =
-          createInterpreterDSPFactoryFromString(
-                                                "FaustDev",
-                                                opts.code.toUtf8().constData(),
-                                                args.get_argc(),
-                                                args.get_argv(),
-                                                error_message
-                                                );
-        reply.factory = reply.interpreter_factory;
+      if (reply.factory == NULL) {
+        svg_error_message.clear();
+        svg_dir = create_svg_dir(args, svg_error_message);
+        if (svg_dir == NULL)
+          return svg_error_message;
 
-      } else {
+        if (opts.use_interpreter) {
+          /*
+          for(int i=0;i<args.get_argc();i++)
+            printf("%d: \"%s\"\n",i, args.get_argv()[i]);
+          */
+          reply.interpreter_factory =
+            createInterpreterDSPFactoryFromString(
+                                                  "FaustDev",
+                                                  opts.code.toUtf8().constData(),
+                                                  args.get_argc(),
+                                                  args.get_argv(),
+                                                  error_message
+                                                  );
+
+          reply.factory = reply.interpreter_factory;
+
+        } else {
 #if defined(WITHOUT_LLVM_IN_FAUST_DEV)
-        R_ASSERT(false);
-        return "Compilation error";
+          R_ASSERT(false);
+          delete svg_dir;
+          svg_dir = NULL;
+          return "Compilation error";
 #else
-        /*
-        for(int i=0;i<args.get_argc();i++)
-          printf("%d: %s\n",i, args.get_argv()[i]);
-        */
-        
-        reply.llvm_factory =
-          createDSPFactoryFromString(
-                                     "FaustDev",
-                                     opts.code.toUtf8().constData(),
-                                     args.get_argc(),
-                                     args.get_argv(),
-#if FOR_WINDOWS
-  #if _WIN64
-                                     "x86_64-w64-windows-gnu", // clang -target $P -v 2>&1 | grep Target
-  #else
-                                     "i686-w64-windows-gnu",
-  #endif
-#elif FOR_LINUX
-                                     "x86_64-pc-linux-gnu",
-#elif FOR_MACOSX
-				     MACOS_LLVM_TARGET ,
-                                     //"x86_64-apple-darwin17",
-                                     //"x86_64-apple-darwin21",
-#else
-#error "error"
-#endif
-                                     error_message,
-                                     opts.optlevel
-                                     );
-        reply.factory = reply.llvm_factory;
+          /*
+          for(int i=0;i<args.get_argc();i++)
+            printf("%d: %s\n",i, args.get_argv()[i]);
+          */
+
+          reply.llvm_factory =
+            createDSPFactoryFromString(
+                                       "FaustDev",
+                                       opts.code.toUtf8().constData(),
+                                       args.get_argc(),
+                                       args.get_argv(),
+                                       target.constData(),
+                                       error_message,
+                                       opts.optlevel
+                                       );
+
+          reply.factory = reply.llvm_factory;
 #endif
 
+        }
+
+        if (reply.factory != NULL && !cache_key.isEmpty()) {
+          if (opts.use_interpreter)
+            FAUST_cache_write_interpreter(cache_key, reply.interpreter_factory);
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+          else
+            FAUST_cache_write_llvm(cache_key, reply.llvm_factory);
+#endif
+          FAUST_cache_write_svg(cache_key, svg_dir);
+        }
       }
 
       printf("   Factory created %f\n\n\n\n", (TIME_get_ms() - time) / 1000.0);
@@ -449,43 +470,16 @@ namespace{
     
   public:
 
-#if COMPILE_SVG_IN_PARALLEL
-    void run_svg_job(instrument_t patch_id, const CompileOptions &opts, bool is_initializing) const {
-      QString error_message;
-      MyQTemporaryDir *svg_dir = create_svg(opts, error_message);
-      //printf("    SVG error: -%s-\n", error_message.toUtf8().constData());
-
-      THREADING_run_on_main_thread_async([patch_id, error_message, svg_dir]{ // THREADING_run_on_main_thread_async runs in order.
-
-          struct SoundPlugin *plugin = NULL;
-
-          struct Patch *patch = PATCH_get_from_id(patch_id); // if NULL, it means that the instrument has been deleted.
-
-          if (patch!=NULL)
-            plugin = (struct SoundPlugin*)patch->patchdata;
-
-          if (plugin != NULL)
-            FAUST_handle_new_svg_dir(plugin, svg_dir, error_message);
-        },
-        is_initializing
-        );
-    }
-#endif
-
     void run_create_factory_job(struct SoundPlugin *maybe_plugin, instrument_t patch_id, const CompileOptions &opts, bool is_initializing) const {
       FFF_Reply reply;
 
-      MyQTemporaryDir *svg_dir = NULL; // only used if !COMPILE_SVG_IN_PARALLEL
+      MyQTemporaryDir *svg_dir = NULL;
 
       QString error_string = create_reply_factory(opts, reply, svg_dir);
       reply.error_message = error_string;
 
       // Don't want to run invokeMethod since we could be called from anywhere where Qt::exec() is called. (invokeMethod callbacks may not be run in order either, but that particular problem can be fixed easily)
       //QMetaObject::invokeMethod(qApp, [patch_id, reply]{
-
-#if COMPILE_SVG_IN_PARALLEL
-      R_ASSERT(svg_dir==NULL);
-#endif
 
       auto doit = [maybe_plugin, patch_id, reply, svg_dir, is_initializing]{
 
@@ -545,13 +539,11 @@ namespace{
         }
         
         add_factory_ready(devdata, success);
-        
-#if !COMPILE_SVG_IN_PARALLEL
+
         {
           QString error_message;
           FAUST_handle_new_svg_dir(plugin, svg_dir, error_message);
         }
-#endif
       };
 
       if(is_initializing) {
@@ -577,12 +569,6 @@ namespace{
 
       //printf("           start_new_job. is_init: %d\n", false);
 
-#if COMPILE_SVG_IN_PARALLEL
-      QtConcurrent::run([patch_id, this, opts]{
-          run_svg_job(patch_id, opts, false);
-        });
-#endif
-
       run_create_factory_job(NULL, patch_id, opts, false);
     }
 
@@ -590,10 +576,6 @@ namespace{
     void start_new_job_now(struct SoundPlugin *plugin, const CompileOptions &opts, bool is_initializing) const {
       R_ASSERT(is_initializing==true);
       R_ASSERT(plugin!=NULL);
-
-#if COMPILE_SVG_IN_PARALLEL
-      run_svg_job(plugin->patch->id, opts, is_initializing);
-#endif
 
       printf("         start_new_job_now. is_init: %d\n", is_initializing);
 
@@ -638,10 +620,6 @@ namespace{
   private:
     
     void run(){
-
-#if COMPILE_SVG_IN_PARALLEL
-      setPriority(QThread::HighPriority); // To make this thread (which creates the dsp factories) run faster than the threads creating svg/c++ source.
-#endif
 
       while(true){
 

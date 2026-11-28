@@ -66,6 +66,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Faust2_compile.hpp"
 #include "Faust_sample_rate_overlay.hpp"
 #include "Faust_compiler_fpu.hpp"
+#include "Faust_compile_cache.hpp"
 
 FaustDev2SoundfileData::~FaustDev2SoundfileData()
 {
@@ -314,25 +315,13 @@ dsp_factory *create_factory(const FaustDev2CompileConfig &config,
 #endif
 							interpreter_dsp_factory **out_interp_factory,
 							MyQTemporaryDir **out_svg_dir,
-							FaustDev2SoundfileData **out_soundfile_data)
+							FaustDev2SoundfileData **out_soundfile_data,
+							bool generate_svg)
 {
 	*out_soundfile_data = NULL;
-	QStringList args_list = config.options.split("\n", Qt::SkipEmptyParts);
+	*out_svg_dir = NULL;
 
-	// Create temp directory for SVG output
-	MyQTemporaryDir *svg_dir = NULL;
-	{
-		MyQTemporaryDir *dir = new MyQTemporaryDir(QDir::tempPath() + QDir::separator() + "radium_faust2_svg_XXXXXX");
-		if (dir->isValid()){
-			args_list.push_back("-svg");
-			args_list.push_back("-O");
-			args_list.push_back(dir->path());
-			svg_dir = dir;
-		}else{
-			delete dir;
-		}
-	}
-	*out_svg_dir = svg_dir;
+	QStringList args_list = config.options.split("\n", Qt::SkipEmptyParts);
 
 	QString radium_path = config.radium_path.isEmpty() ? QCoreApplication::applicationDirPath() : config.radium_path;
 
@@ -347,47 +336,130 @@ dsp_factory *create_factory(const FaustDev2CompileConfig &config,
 		}
 	}
 
-	int argc = args_list.size();
-	const char **argv = (const char**)calloc(argc, sizeof(char*));
-	for (int i = 0; i < argc; i++)
-		argv[i] = strdup(args_list[i].replace("%radium_path%", radium_path).toUtf8().constData());
-
 	std::string error_msg;
 
-	//radium::ScopedDenormalsDisabled disable_denormals;
-	//_mm_setcsr(_mm_getcsr() | 0x8040);
-	
+	QString target;
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+#  if FOR_LINUX
+	target = "x86_64-pc-linux-gnu";
+#  elif FOR_MACOSX
+	target = MACOS_LLVM_TARGET;
+#  else
+	target = "";
+#  endif
+#endif
+
+	QString cache_key;
+	if (FAUST_cache_is_enabled())
+		cache_key = FAUST_cache_key(config.code,
+		                            config.options,
+		                            radium_path,
+		                            config.use_interpreter_backend,
+		                            optlevel,
+		                            config.sample_rate,
+		                            target);
+
+	MyQTemporaryDir *svg_dir = NULL;
+	QString svg_error_message;
+
+	// A cached factory is only usable with its cached SVG. If the SVG is
+	// missing (an old cache entry), compile again so the diagram is available
+	// immediately when the instrument editor opens.
+	bool cache_svg_hit = false;
+	if (generate_svg && !cache_key.isEmpty()) {
+		svg_dir = FAUST_cache_read_svg(cache_key, svg_error_message);
+		cache_svg_hit = svg_dir != NULL;
+	}
+	*out_svg_dir = svg_dir;
+
 	dsp_factory *factory = NULL;
 #if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
 	llvm_dsp_factory *llvm_factory = NULL;
 #endif
 	interpreter_dsp_factory *interp_factory = NULL;
 
-	if (config.use_interpreter_backend){
-		interp_factory = createInterpreterDSPFactoryFromString("FaustDev2", config.code.toUtf8().constData(), argc, argv, error_msg);
-		factory = interp_factory;
+	const bool try_factory_cache = !cache_key.isEmpty() && (!generate_svg || cache_svg_hit);
+	if (try_factory_cache) {
+		if (config.use_interpreter_backend)
+			interp_factory = FAUST_cache_read_interpreter(cache_key, error_msg);
 #if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
-	}else{
-		llvm_factory = createDSPFactoryFromString("FaustDev2", config.code.toUtf8().constData(), argc, argv,
-#if FOR_LINUX
-												  "x86_64-pc-linux-gnu",
-#elif FOR_MACOSX
-												  MACOS_LLVM_TARGET,
-#else
-												  "",
+		else
+			llvm_factory = FAUST_cache_read_llvm(cache_key, target, optlevel, error_msg);
 #endif
-												  error_msg, optlevel);
-		factory = llvm_factory;
+
+		if (config.use_interpreter_backend)
+			factory = interp_factory;
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+		else
+			factory = llvm_factory;
 #endif
+
+		if (factory == NULL) {
+			if (svg_dir != NULL) {
+				delete svg_dir;
+				svg_dir = NULL;
+				*out_svg_dir = NULL;
+			}
+			error_msg.clear();
+			cache_svg_hit = false;
+		}
 	}
 
-	for (int i = 0; i < argc; i++)
-		free((void*)argv[i]);
-	free((void*)argv);
+	if (factory == NULL) {
+		if (generate_svg) {
+			svg_error_message.clear();
+			svg_dir = new MyQTemporaryDir(QDir::tempPath() + QDir::separator() + "radium_faust2_svg_XXXXXX");
+			if (svg_dir->isValid() == false) {
+				error_message = QString("Unable to create temporary directory \"%1\": %2").arg(svg_dir->_path, svg_dir->errorString());
+				delete svg_dir;
+				svg_dir = NULL;
+				*out_svg_dir = NULL;
+				return NULL;
+			}
 
-	if (factory == NULL){
-		error_message = QString::fromStdString(error_msg);
-		return NULL;
+			args_list.push_back("-svg");
+			args_list.push_back("-O");
+			args_list.push_back(svg_dir->path());
+			*out_svg_dir = svg_dir;
+		}
+
+		int argc = args_list.size();
+		const char **argv = (const char**)calloc(argc, sizeof(char*));
+		for (int i = 0; i < argc; i++)
+			argv[i] = strdup(args_list[i].replace("%radium_path%", radium_path).toUtf8().constData());
+
+		if (config.use_interpreter_backend) {
+			interp_factory = createInterpreterDSPFactoryFromString("FaustDev2", config.code.toUtf8().constData(), argc, argv, error_msg);
+			factory = interp_factory;
+		}
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+		else {
+			llvm_factory = createDSPFactoryFromString("FaustDev2", config.code.toUtf8().constData(), argc, argv,
+													  target.toUtf8().constData(),
+													  error_msg, optlevel);
+			factory = llvm_factory;
+		}
+#endif
+
+		for (int i = 0; i < argc; i++)
+			free((void*)argv[i]);
+		free((void*)argv);
+
+		if (factory != NULL && !cache_key.isEmpty()) {
+			if (config.use_interpreter_backend)
+				FAUST_cache_write_interpreter(cache_key, interp_factory);
+#if !defined(WITHOUT_LLVM_IN_FAUST_DEV)
+			else
+				FAUST_cache_write_llvm(cache_key, llvm_factory);
+#endif
+			if (generate_svg)
+				FAUST_cache_write_svg(cache_key, svg_dir);
+		}
+
+		if (factory == NULL) {
+			error_message = QString::fromStdString(error_msg);
+			return NULL;
+		}
 	}
 
 	// Verify the factory works
@@ -464,7 +536,8 @@ bool FAUST2_compile_check(const FaustDev2CompileConfig &config,
 #endif
 										  &interp_factory,
 										  &svg_dir,
-										  &soundfile_data);
+										  &soundfile_data,
+										  false);
 
 	if (factory == NULL)
 	{
