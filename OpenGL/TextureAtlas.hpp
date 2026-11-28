@@ -32,6 +32,7 @@ class TextureAtlasBackend
 		int _char_height = 0;
 		int _baseline = 0;
 		int _logical_char_width = 0;
+		int _logical_char_height = 0;
 		
 		QMap<char, UVs> _char_uvs;
 	} _d, _next_d;
@@ -85,9 +86,8 @@ public:
 
 		const D &d = _d; //_next_d._image.isNull() ? _d : _next_d;
 
-		const double scale_ratio = g_opengl_scale_ratio;
 		const float char_width_logical = d._logical_char_width;
-		const float char_height_logical = d._char_height / scale_ratio;
+		const float char_height_logical = d._logical_char_height;
 
         for (int i = 0; i < text.length(); i++)
 		{
@@ -177,7 +177,7 @@ public:
 		R_ASSERT_NON_RELEASE(THREADING_is_qrhi_thread());
 
     	radium::ScopedReadLock lock(_newImageLock);
-    	return _d._char_height / g_opengl_scale_ratio;
+    	return _d._logical_char_height;
     }
     
 private:
@@ -197,6 +197,7 @@ private:
 			logical_font.setHintingPreference(QFont::PreferFullHinting);
 			QFontMetrics logical_metrics(logical_font);
 			d._logical_char_width = logical_metrics.horizontalAdvance("#");
+			d._logical_char_height = logical_metrics.height();
 		}
 
 #if 0
@@ -221,6 +222,23 @@ private:
 		d._char_height = metrics.height();
 		d._baseline = metrics.ascent();
 		d._char_width = real_width; //char_height;
+
+		{
+			QFontMetrics logical_metrics(orgfont);
+			printf("TEXT ATLAS METRICS: family=\"%s\", point_size=%g, pixel_size=%d, scale=%g, logical_ascent=%d, logical_descent=%d, logical_height=%d, atlas_ascent=%d, atlas_descent=%d, atlas_height=%d, atlas_baseline=%d, logical_char_height=%d\n",
+			       orgfont.family().toUtf8().constData(),
+			       orgfont.pointSizeF(),
+			       orgfont.pixelSize(),
+			       scale_ratio,
+			       logical_metrics.ascent(),
+			       logical_metrics.descent(),
+			       logical_metrics.height(),
+			       metrics.ascent(),
+			       metrics.descent(),
+			       metrics.height(),
+			       d._baseline,
+			       d._logical_char_height);
+		}
 
         int atlasWidth = d._num_columns * d._char_width;
         int atlasHeight = d._num_rows * d._char_height;
