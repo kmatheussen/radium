@@ -107,7 +107,7 @@ public:
 			const UVs& uvs = it.value();
 
             float x = floor(startX + i * char_width_logical) + 1;
-            float y = floor(startY) + 1;
+            float y = floor(startY);
 			
             vertices->MAIN_addTexture(x, y,
 									  x + char_width_logical, y + char_height_logical,
@@ -192,12 +192,14 @@ private:
         d._num_columns = static_cast<int>(std::ceil(std::sqrt(charCount)));
         d._num_rows = (charCount + d._num_columns - 1) / d._num_columns;
 
+		int logical_ascent = 0;
 		{
 			QFont logical_font(orgfont);
 			logical_font.setHintingPreference(QFont::PreferFullHinting);
 			QFontMetrics logical_metrics(logical_font);
 			d._logical_char_width = logical_metrics.horizontalAdvance("#");
 			d._logical_char_height = logical_metrics.height();
+			logical_ascent = logical_metrics.ascent();
 		}
 
 #if 0
@@ -220,25 +222,27 @@ private:
 		
 		int real_width = metrics.horizontalAdvance("#"); //(void)real_width;
 		d._char_height = metrics.height();
-		d._baseline = metrics.ascent();
 		d._char_width = real_width; //char_height;
 
-		{
-			QFontMetrics logical_metrics(orgfont);
-			printf("TEXT ATLAS METRICS: family=\"%s\", point_size=%g, pixel_size=%d, scale=%g, logical_ascent=%d, logical_descent=%d, logical_height=%d, atlas_ascent=%d, atlas_descent=%d, atlas_height=%d, atlas_baseline=%d, logical_char_height=%d\n",
-			       orgfont.family().toUtf8().constData(),
-			       orgfont.pointSizeF(),
-			       orgfont.pixelSize(),
-			       scale_ratio,
-			       logical_metrics.ascent(),
-			       logical_metrics.descent(),
-			       logical_metrics.height(),
-			       metrics.ascent(),
-			       metrics.descent(),
-			       metrics.height(),
-			       d._baseline,
-			       d._logical_char_height);
-		}
+		// Map the logical baseline into the scaled atlas cell. The baseline in
+		// the atlas font is rounded independently, which can shift text by a
+		// pixel on HiDPI systems when the cell is scaled back down.
+		if (d._logical_char_height > 0)
+			d._baseline = qRound((double)logical_ascent * d._char_height / d._logical_char_height);
+		else
+			d._baseline = metrics.ascent();
+
+		printf("TEXT ATLAS METRICS: family=\"%s\", point_size=%g, pixel_size=%d, scale=%g, logical_ascent=%d, logical_height=%d, atlas_ascent=%d, atlas_descent=%d, atlas_height=%d, atlas_baseline=%d\n",
+		       orgfont.family().toUtf8().constData(),
+		       orgfont.pointSizeF(),
+		       orgfont.pixelSize(),
+		       scale_ratio,
+		       logical_ascent,
+		       d._logical_char_height,
+		       metrics.ascent(),
+		       metrics.descent(),
+		       metrics.height(),
+		       d._baseline);
 
         int atlasWidth = d._num_columns * d._char_width;
         int atlasHeight = d._num_rows * d._char_height;
