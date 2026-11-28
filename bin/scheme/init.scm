@@ -146,6 +146,9 @@ mid-horizontal-layout
 FROM_C-create-mixer-strips-gui
 FROM_C-mixer-strips-get-num-rows
 FROM_C-mixer-strips-change-num-rows
+FROM_C-make-all-mixer-strips-wide
+FROM_C-make-all-mixer-strips-narrow
+FROM_C-show-mixer-all-strips-width-popup-menu
 mixer-strips-get-vert-ratio
 mixer-strips-change-vert-ratio
 mixer-strips-reset-configuration!
@@ -245,7 +248,6 @@ FROM_C-show-mixer-bus-connections-popup-menu
 FROM_C-show-mixer-zoom-reset-popup-menu
 FROM_C-show-mixer-rotate-popup-menu
 FROM_C-set-pianoroll-autorange
-FROM_C-show-mixer-help-popup-menu
 FROM_C-playlist-up!
 FROM_C-playlist-down!
 FROM_C-show-sequencer-in-full-mode!

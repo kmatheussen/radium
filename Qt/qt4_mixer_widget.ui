@@ -74,6 +74,22 @@
        </widget>
       </item>
       <item>
+       <spacer name="ab_settings_to_ab_gap">
+        <property name="orientation">
+         <enum>Qt::Horizontal</enum>
+        </property>
+        <property name="sizeType">
+         <enum>QSizePolicy::Fixed</enum>
+        </property>
+        <property name="sizeHint" stdset="0">
+         <size>
+          <width>20</width>
+          <height>20</height>
+         </size>
+        </property>
+       </spacer>
+      </item>
+      <item>
        <widget class="QCheckBox" name="ab_a">
         <property name="toolTip">
          <string>Select setting A</string>
@@ -181,6 +197,22 @@
        </widget>
       </item>
       <item>
+       <spacer name="ab_h_to_window_gap">
+        <property name="orientation">
+         <enum>Qt::Horizontal</enum>
+        </property>
+        <property name="sizeType">
+         <enum>QSizePolicy::Fixed</enum>
+        </property>
+        <property name="sizeHint" stdset="0">
+         <size>
+          <width>20</width>
+          <height>20</height>
+         </size>
+        </property>
+       </spacer>
+      </item>
+      <item>
        <spacer name="horizontalSpacer_2">
         <property name="orientation">
          <enum>Qt::Horizontal</enum>
@@ -238,6 +270,22 @@
          <string>S</string>
         </property>
        </widget>
+      </item>
+      <item>
+       <spacer name="sequencer_to_strips_gap">
+        <property name="orientation">
+         <enum>Qt::Horizontal</enum>
+        </property>
+        <property name="sizeType">
+         <enum>QSizePolicy::Fixed</enum>
+        </property>
+        <property name="sizeHint" stdset="0">
+         <size>
+          <width>20</width>
+          <height>20</height>
+         </size>
+        </property>
+       </spacer>
       </item>
       <item>
        <spacer name="horizontalSpacer">
@@ -304,6 +352,22 @@
           </widget>
          </item>
          <item>
+          <spacer name="strips_ratio_rows_gap">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeType">
+            <enum>QSizePolicy::Fixed</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>20</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
           <spacer name="strips_spacer1">
            <property name="orientation">
             <enum>Qt::Horizontal</enum>
@@ -357,6 +421,36 @@
            <attribute name="buttonGroup">
             <string notr="true">buttonGroup_5</string>
            </attribute>
+          </widget>
+         </item>
+         <item>
+          <spacer name="strips_spacer2">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeType">
+            <enum>QSizePolicy::Fixed</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>20</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QToolButton" name="widen_all_strips">
+           <property name="text">
+            <string>Widen all</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QToolButton" name="narrow_all_strips">
+           <property name="text">
+            <string>Narrow all</string>
+           </property>
           </widget>
          </item>
         </layout>
@@ -426,26 +520,6 @@
         </property>
         <property name="text">
          <string>=&gt;</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <spacer name="horizontalSpacer_4">
-        <property name="orientation">
-         <enum>Qt::Horizontal</enum>
-        </property>
-        <property name="sizeHint" stdset="0">
-         <size>
-          <width>40</width>
-          <height>20</height>
-         </size>
-        </property>
-       </spacer>
-      </item>
-      <item>
-       <widget class="QToolButton" name="help_button">
-        <property name="text">
-         <string>Help</string>
         </property>
        </widget>
       </item>
