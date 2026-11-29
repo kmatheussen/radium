@@ -248,7 +248,7 @@ void setFontValues(struct Tracker_Windows *tvisual){
   QFontMetrics fm(hinted_font);
 
   tvisual->fontwidth      = fm.horizontalAdvance("#") + 1;
-  tvisual->org_fontheight = fm.height() - 1;
+  tvisual->org_fontheight = fm.height() - 2;
   tvisual->fontheight     = tvisual->org_fontheight;
 
   tvisual->must_redraw = true;
