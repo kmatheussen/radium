@@ -1355,6 +1355,21 @@ struct ColorConfigSnapshot
 	// to disk. Cleared after the file has been successfully written.
 	bool is_dirty = false;
 
+	// True when only colors/sliders that differ from the shipped default are stored.
+	// The "Default" configuration uses this format, so that changed shipped defaults
+	// are used for every color the user hasn't changed.
+	bool is_delta = false;
+
+	// True when the file contains the corresponding slider value. Used by delta
+	// snapshots, where an absent slider means "use the shipped default".
+	bool has_instrument_brightness = false;
+	bool has_instrument_saturation = false;
+	bool has_instrument_brightness_in_editor = false;
+	bool has_instrument_saturation_in_editor = false;
+	bool has_block_brightness = false;
+	bool has_block_saturation = false;
+	bool has_amount_of_gradient = false;
+
 	ColorConfigSnapshot(void)
 		: instrument_brightness(0.0f)
 		, instrument_saturation(0.0f)
@@ -1411,13 +1426,35 @@ struct ColorConfigSnapshot
 			}
 		}
 
-		instrument_brightness = HASH_get_float(state, "instrument_brightness");
-		instrument_saturation = HASH_get_float(state, "instrument_saturation");
-		instrument_brightness_in_editor = HASH_get_float(state, "instrument_brightness_in_editor");
-		instrument_saturation_in_editor = HASH_get_float(state, "instrument_saturation_in_editor");
-		block_brightness = HASH_get_float(state, "block_brightness");
-		block_saturation = HASH_get_float(state, "block_saturation");
-		amount_of_gradient = HASH_get_float(state, "amount_of_gradient");
+		is_delta = HASH_has_key(state, "is_delta") && HASH_get_bool(state, "is_delta");
+
+		has_instrument_brightness = HASH_has_key(state, "instrument_brightness");
+		if (has_instrument_brightness)
+			instrument_brightness = HASH_get_float(state, "instrument_brightness");
+
+		has_instrument_saturation = HASH_has_key(state, "instrument_saturation");
+		if (has_instrument_saturation)
+			instrument_saturation = HASH_get_float(state, "instrument_saturation");
+
+		has_instrument_brightness_in_editor = HASH_has_key(state, "instrument_brightness_in_editor");
+		if (has_instrument_brightness_in_editor)
+			instrument_brightness_in_editor = HASH_get_float(state, "instrument_brightness_in_editor");
+
+		has_instrument_saturation_in_editor = HASH_has_key(state, "instrument_saturation_in_editor");
+		if (has_instrument_saturation_in_editor)
+			instrument_saturation_in_editor = HASH_get_float(state, "instrument_saturation_in_editor");
+
+		has_block_brightness = HASH_has_key(state, "block_brightness");
+		if (has_block_brightness)
+			block_brightness = HASH_get_float(state, "block_brightness");
+
+		has_block_saturation = HASH_has_key(state, "block_saturation");
+		if (has_block_saturation)
+			block_saturation = HASH_get_float(state, "block_saturation");
+
+		has_amount_of_gradient = HASH_has_key(state, "amount_of_gradient");
+		if (has_amount_of_gradient)
+			amount_of_gradient = HASH_get_float(state, "amount_of_gradient");
 	}
 
 
@@ -1441,30 +1478,53 @@ struct ColorConfigSnapshot
 		}
 	}
 	
-	hash_t *getState(void) const
+	hash_t *getState(const ColorConfigSnapshot *program_default) const
 	{
-		hash_t *hash = HASH_create(END_CONFIG_COLOR_NUM + 7);
+		hash_t *hash = HASH_create(END_CONFIG_COLOR_NUM + 9);
 
 		HASH_put_qstring(hash, "name", name);
+		HASH_put_bool(hash, "is_delta", is_delta);
 
 		for(int i = START_CONFIG_COLOR_NUM ; i < END_CONFIG_COLOR_NUM ; i++)
 		{
-			if (colors[i].isValid())
-			{
-				const char *key = get_color_snapshot_key((enum ColorNums)i);
+			if (i >= colors.size() || colors[i].isValid() == false)
+				continue;
 
-				if (key != NULL)
-					HASH_put_chars(hash, key, colors[i].name(QColor::HexArgb).toUtf8().constData());
-			}
+			// Delta snapshots only store colors that differ from the shipped default.
+			if (is_delta
+			    && program_default != NULL
+			    && i < program_default->colors.size()
+			    && program_default->colors[i].isValid()
+			    && colors[i].rgba() == program_default->colors[i].rgba())
+				continue;
+
+			const char *key = get_color_snapshot_key((enum ColorNums)i);
+
+			if (key != NULL)
+				HASH_put_chars(hash, key, colors[i].name(QColor::HexArgb).toUtf8().constData());
 		}
 
-		HASH_put_float(hash, "instrument_brightness", instrument_brightness);
-		HASH_put_float(hash, "instrument_saturation", instrument_saturation);
-		HASH_put_float(hash, "instrument_brightness_in_editor", instrument_brightness_in_editor);
-		HASH_put_float(hash, "instrument_saturation_in_editor", instrument_saturation_in_editor);
-		HASH_put_float(hash, "block_brightness", block_brightness);
-		HASH_put_float(hash, "block_saturation", block_saturation);
-		HASH_put_float(hash, "amount_of_gradient", amount_of_gradient);
+		// Delta snapshots only store slider values that differ from the shipped default.
+		if (!is_delta || program_default == NULL || !program_default->has_instrument_brightness || !equal_floats(instrument_brightness, program_default->instrument_brightness))
+			HASH_put_float(hash, "instrument_brightness", instrument_brightness);
+
+		if (!is_delta || program_default == NULL || !program_default->has_instrument_saturation || !equal_floats(instrument_saturation, program_default->instrument_saturation))
+			HASH_put_float(hash, "instrument_saturation", instrument_saturation);
+
+		if (!is_delta || program_default == NULL || !program_default->has_instrument_brightness_in_editor || !equal_floats(instrument_brightness_in_editor, program_default->instrument_brightness_in_editor))
+			HASH_put_float(hash, "instrument_brightness_in_editor", instrument_brightness_in_editor);
+
+		if (!is_delta || program_default == NULL || !program_default->has_instrument_saturation_in_editor || !equal_floats(instrument_saturation_in_editor, program_default->instrument_saturation_in_editor))
+			HASH_put_float(hash, "instrument_saturation_in_editor", instrument_saturation_in_editor);
+
+		if (!is_delta || program_default == NULL || !program_default->has_block_brightness || !equal_floats(block_brightness, program_default->block_brightness))
+			HASH_put_float(hash, "block_brightness", block_brightness);
+
+		if (!is_delta || program_default == NULL || !program_default->has_block_saturation || !equal_floats(block_saturation, program_default->block_saturation))
+			HASH_put_float(hash, "block_saturation", block_saturation);
+
+		if (!is_delta || program_default == NULL || !program_default->has_amount_of_gradient || !equal_floats(amount_of_gradient, program_default->amount_of_gradient))
+			HASH_put_float(hash, "amount_of_gradient", amount_of_gradient);
 
 		return hash;
 	}
@@ -1494,9 +1554,9 @@ struct ColorConfigSnapshot
 		return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
 	}
 
-	bool saveState(disk_t *disk)
+	bool saveState(disk_t *disk, const ColorConfigSnapshot *program_default)
 	{
-		hash_t *state = getState();
+		hash_t *state = getState(program_default);
 
 		if (HASH_save(state, disk) == false)
 		{
@@ -1508,7 +1568,7 @@ struct ColorConfigSnapshot
 	}
 
 	// Returns true if the file was successfully written.
-	bool saveState(filepath_t wfilename)
+	bool saveState(filepath_t wfilename, const ColorConfigSnapshot *program_default)
 	{
 		disk_t *file = DISK_open_for_writing(wfilename);
 
@@ -1518,7 +1578,7 @@ struct ColorConfigSnapshot
 			return false;
 		}
 
-		bool ret = saveState(file);
+		bool ret = saveState(file, program_default);
 
 		if (DISK_close_and_delete(file) == false)
 			ret = false;
@@ -1561,7 +1621,7 @@ static void install_shipped_color_configuration(const char *shipped_name, const 
 
   ColorConfigSnapshot snap(shipped_filename);
   snap.name = dest_name;
-  snap.saveState(dest_filename);
+  snap.saveState(dest_filename, &g_program_default_configuration);
 }
 
 static void ensure_color_configurations_initialized(void)
@@ -1648,6 +1708,10 @@ static void save_current_to_configuration(const QString &name)
 	state.name = name;
 	state.colors.resize(END_CONFIG_COLOR_NUM);
 
+	// The "Default" configuration only stores colors/sliders that differ from the
+	// shipped default. Other configurations are full snapshots.
+	state.is_delta = (name == "Default");
+
 	for(int i = START_CONFIG_COLOR_NUM ; i < END_CONFIG_COLOR_NUM ; i++)
 	{
 		if (g_config_colors[i] != NULL)
@@ -1663,6 +1727,16 @@ static void save_current_to_configuration(const QString &name)
 	state.block_brightness = getBlockBrightness();
 	state.block_saturation = getBlockSaturation();
 	state.amount_of_gradient = getAmountOfGradient();
+
+	// The in-memory snapshot always has complete values, even when only the
+	// differences are written to disk.
+	state.has_instrument_brightness = true;
+	state.has_instrument_saturation = true;
+	state.has_instrument_brightness_in_editor = true;
+	state.has_instrument_saturation_in_editor = true;
+	state.has_block_brightness = true;
+	state.has_block_saturation = true;
+	state.has_amount_of_gradient = true;
 
 	QMap<QString, ColorConfigSnapshot>::iterator it = g_color_configurations.find(name);
 
@@ -1696,6 +1770,14 @@ static void load_configuration(const QString &name)
     if (g_program_default_configuration.colors.size() > i && g_program_default_configuration.colors[i].isValid())
       g_config_colors[i] = new QColor(g_program_default_configuration.colors[i]);
 
+  setInstrumentBrightness(g_program_default_configuration.instrument_brightness);
+  setInstrumentSaturation(g_program_default_configuration.instrument_saturation);
+  setInstrumentBrightnessInEditor(g_program_default_configuration.instrument_brightness_in_editor);
+  setInstrumentSaturationInEditor(g_program_default_configuration.instrument_saturation_in_editor);
+  setBlockBrightness(g_program_default_configuration.block_brightness);
+  setBlockSaturation(g_program_default_configuration.block_saturation);
+  setAmountOfGradient(g_program_default_configuration.amount_of_gradient);
+
   if (g_color_configurations.contains(name))
   {
     const ColorConfigSnapshot &src = g_color_configurations[name];
@@ -1711,24 +1793,170 @@ static void load_configuration(const QString &name)
       }
     }
 
-    setInstrumentBrightness(src.instrument_brightness);
-    setInstrumentSaturation(src.instrument_saturation);
-    setInstrumentBrightnessInEditor(src.instrument_brightness_in_editor);
-    setInstrumentSaturationInEditor(src.instrument_saturation_in_editor);
-    setBlockBrightness(src.block_brightness);
-    setBlockSaturation(src.block_saturation);
-    setAmountOfGradient(src.amount_of_gradient);
+    if (src.has_instrument_brightness)
+      setInstrumentBrightness(src.instrument_brightness);
+    if (src.has_instrument_saturation)
+      setInstrumentSaturation(src.instrument_saturation);
+    if (src.has_instrument_brightness_in_editor)
+      setInstrumentBrightnessInEditor(src.instrument_brightness_in_editor);
+    if (src.has_instrument_saturation_in_editor)
+      setInstrumentSaturationInEditor(src.instrument_saturation_in_editor);
+    if (src.has_block_brightness)
+      setBlockBrightness(src.block_brightness);
+    if (src.has_block_saturation)
+      setBlockSaturation(src.block_saturation);
+    if (src.has_amount_of_gradient)
+      setAmountOfGradient(src.amount_of_gradient);
   }
-  else
+}
+
+// Values that these colors have had in previous shipped color_configuration_Default
+// files. Used only when converting an old full "Default" snapshot to a delta snapshot.
+// Do not add new values here; this list only covers the period before the delta format.
+static const struct { enum ColorNums colornum; const char *color; } g_old_default_colors[] = {
+  {CHECK_BOX_UNSELECTED_COLOR_NUM, "#ff2f473a"},
+  {CHECK_BOX_UNSELECTED_COLOR_NUM, "#ff2e4337"},
+
+  {VELOCITY1_COLOR_NUM, "#ff1b080c"},
+  {VELOCITY1_COLOR_NUM, "#ff5a3734"},
+  {VELOCITY1_COLOR_NUM, "#ff3b3c53"},
+
+  {VELOCITY2_COLOR_NUM, "#ff6b88b4"},
+  {VELOCITY2_COLOR_NUM, "#ff919eb4"},
+
+  {HIGH_BACKGROUND_COLOR_NUM, "#ff323c3f"},
+  {HIGH_BACKGROUND_COLOR_NUM, "#ff212828"},
+
+  {HIGH_EDITOR_BACKGROUND_COLOR_NUM, "#ff415349"},
+  {HIGH_EDITOR_BACKGROUND_COLOR_NUM, "#ff495351"},
+  {HIGH_EDITOR_BACKGROUND_COLOR_NUM, "#ff455350"},
+
+  {LOW_BACKGROUND_COLOR_NUM, "#ff495259"},
+  {LOW_BACKGROUND_COLOR_NUM, "#ff394951"},
+
+  {LOW_EDITOR_BACKGROUND_COLOR_NUM, "#ff575b5d"},
+  {LOW_EDITOR_BACKGROUND_COLOR_NUM, "#ff465155"},
+
+  {MENU_BACKGROUND_COLOR_NUM, "#ff3c4c50"},
+  {MENU_BACKGROUND_COLOR_NUM, "#ff0d2542"},
+  {MENU_BACKGROUND_COLOR_NUM, "#ff153d6b"},
+
+  {MENU_ENTRY_BACKGROUND_COLOR_NUM, "#ff3f5054"},
+  {MENU_ENTRY_BACKGROUND_COLOR_NUM, "#ff102f53"},
+  {MENU_ENTRY_BACKGROUND_COLOR_NUM, "#ff153d6b"},
+
+  {MIXER_BACKGROUND_COLOR_NUM, "#ff4f575d"},
+  {MIXER_BACKGROUND_COLOR_NUM, "#ff46575b"},
+
+  {POLYPHONIC_INPUT_COLOR_NUM, "#ffb35a00"},
+  {POLYPHONIC_INPUT_COLOR_NUM, "#ff023512"},
+
+  {SEQTRACKS_BACKGROUND_COLOR_NUM, "#ff3a4844"},
+  {SEQTRACKS_BACKGROUND_COLOR_NUM, "#ff2c3c3f"},
+
+  {SOUNDFILE_COLOR_NUM, "#ff0000a7"},
+  {SOUNDFILE_COLOR_NUM, "#fffff705"},
+};
+
+static bool is_old_default_color(enum ColorNums colornum, const QColor &color)
+{
+  for(auto &old : g_old_default_colors)
+    if (old.colornum == colornum && color.rgba() == QColor(old.color).rgba())
+      return true;
+
+  return false;
+}
+
+static bool color_equals_program_default(enum ColorNums colornum, const QColor &color)
+{
+  if (g_program_default_configuration.colors.size() <= (int)colornum)
+    return false;
+
+  const QColor &default_color = g_program_default_configuration.colors[colornum];
+
+  return default_color.isValid() && color.rgba() == default_color.rgba();
+}
+
+// Converts an old full "Default" snapshot to a delta snapshot that only stores
+// the colors/sliders the user has actually changed. Colors that match the current
+// or a previous shipped default are dropped, so they follow future default changes.
+static void convert_default_configuration_to_overrides(void)
+{
+  if (g_color_configurations.contains("Default")==false)
+    return;
+
+  ColorConfigSnapshot &snapshot = g_color_configurations["Default"];
+
+  if (snapshot.is_delta)
+    return;
+
+  for(int i = START_CONFIG_COLOR_NUM ; i < END_CONFIG_COLOR_NUM ; i++)
   {
-    setInstrumentBrightness(g_program_default_configuration.instrument_brightness);
-    setInstrumentSaturation(g_program_default_configuration.instrument_saturation);
-    setInstrumentBrightnessInEditor(g_program_default_configuration.instrument_brightness_in_editor);
-    setInstrumentSaturationInEditor(g_program_default_configuration.instrument_saturation_in_editor);
-    setBlockBrightness(g_program_default_configuration.block_brightness);
-    setBlockSaturation(g_program_default_configuration.block_saturation);
-    setAmountOfGradient(g_program_default_configuration.amount_of_gradient);
+    if (i >= snapshot.colors.size() || snapshot.colors[i].isValid()==false)
+      continue;
+
+    if (color_equals_program_default((enum ColorNums)i, snapshot.colors[i])
+        || is_old_default_color((enum ColorNums)i, snapshot.colors[i]))
+      snapshot.colors[i] = QColor();
   }
+
+  snapshot.is_delta = true;
+  snapshot.is_dirty = true; // The file must be written as a delta even if no color changed.
+
+  if (snapshot.saveState(get_configuration_filename("Default"), &g_program_default_configuration))
+    snapshot.is_dirty = false;
+}
+
+// Fills colors/sliders that a delta snapshot doesn't store with the shipped default,
+// turning it into a complete snapshot. Used when a configuration is copied, renamed,
+// or stored as "Old" during a version migration.
+static void materialize_color_configuration(ColorConfigSnapshot &snapshot)
+{
+  if (snapshot.colors.size() < END_CONFIG_COLOR_NUM)
+    snapshot.colors.resize(END_CONFIG_COLOR_NUM);
+
+  for(int i = START_CONFIG_COLOR_NUM ; i < END_CONFIG_COLOR_NUM ; i++)
+    if (snapshot.colors[i].isValid()==false
+        && g_program_default_configuration.colors.size() > i
+        && g_program_default_configuration.colors[i].isValid())
+      snapshot.colors[i] = g_program_default_configuration.colors[i];
+
+  if (snapshot.has_instrument_brightness==false){
+    snapshot.instrument_brightness = g_program_default_configuration.instrument_brightness;
+    snapshot.has_instrument_brightness = true;
+  }
+
+  if (snapshot.has_instrument_saturation==false){
+    snapshot.instrument_saturation = g_program_default_configuration.instrument_saturation;
+    snapshot.has_instrument_saturation = true;
+  }
+
+  if (snapshot.has_instrument_brightness_in_editor==false){
+    snapshot.instrument_brightness_in_editor = g_program_default_configuration.instrument_brightness_in_editor;
+    snapshot.has_instrument_brightness_in_editor = true;
+  }
+
+  if (snapshot.has_instrument_saturation_in_editor==false){
+    snapshot.instrument_saturation_in_editor = g_program_default_configuration.instrument_saturation_in_editor;
+    snapshot.has_instrument_saturation_in_editor = true;
+  }
+
+  if (snapshot.has_block_brightness==false){
+    snapshot.block_brightness = g_program_default_configuration.block_brightness;
+    snapshot.has_block_brightness = true;
+  }
+
+  if (snapshot.has_block_saturation==false){
+    snapshot.block_saturation = g_program_default_configuration.block_saturation;
+    snapshot.has_block_saturation = true;
+  }
+
+  if (snapshot.has_amount_of_gradient==false){
+    snapshot.amount_of_gradient = g_program_default_configuration.amount_of_gradient;
+    snapshot.has_amount_of_gradient = true;
+  }
+
+  snapshot.is_delta = false;
 }
 
 static void ensure_active_configuration_loaded(void)
@@ -1740,6 +1968,7 @@ static void ensure_active_configuration_loaded(void)
 
   ensure_color_configurations_initialized();
   load_program_default_configuration();
+  convert_default_configuration_to_overrides();
   load_configuration(g_current_configuration_name);
 }
 
@@ -1817,6 +2046,11 @@ static void refresh_unmodified_default_configuration(void)
   if (g_color_configurations.contains("Default")==false)
     return;
 
+  // Delta configurations store only user overrides. Shipped defaults are applied
+  // automatically, so there is nothing to replace.
+  if (g_color_configurations["Default"].is_delta)
+    return;
+
   const QString shipped_signature = g_program_default_configuration.getSignature();
   const QString user_signature = g_color_configurations["Default"].getSignature();
 
@@ -1866,6 +2100,11 @@ static void migrate_menu_colors(void)
 	if (g_color_configurations.contains("Default")==false)
 		return;
 
+	// Delta configurations already follow the shipped defaults for all colors
+	// the user hasn't changed.
+	if (g_color_configurations["Default"].is_delta)
+		return;
+
 	// Only do this once. installed_default_color_signature is updated to the
 	// new shipped signature later in GFX_InitColorsAndMigrate(), so a user who
 	// deliberately selects an old color afterwards won't have it overwritten
@@ -1885,7 +2124,7 @@ static void migrate_menu_colors(void)
 
 	// Save immediately. GFX_SaveAllColorConfigurations() is normally only called
 	// later, for example when the preferences dialog is closed.
-	if (snapshot.saveState(get_configuration_filename("Default")))
+	if (snapshot.saveState(get_configuration_filename("Default"), &g_program_default_configuration))
 		snapshot.is_dirty = false;
 }
 
@@ -1957,11 +2196,16 @@ static void migrate_to_new_color_configurations(void)
   // Rotate the current Default to Old. The shipped Old configuration (installed by
   // ensure_color_configurations_initialized) is already in place if the user has no
   // Default configuration of his own.
-  if (g_color_configurations.contains("Default")
-      && snapshots_are_equal(g_color_configurations["Default"], g_program_default_configuration)==false)
+  if (g_color_configurations.contains("Default"))
   {
-    g_color_configurations["Old"] = g_color_configurations["Default"];
-    g_color_configurations["Old"].name = "Old";
+    ColorConfigSnapshot materialized = g_color_configurations["Default"];
+    materialize_color_configuration(materialized);
+
+    if (snapshots_are_equal(materialized, g_program_default_configuration)==false)
+    {
+      g_color_configurations["Old"] = materialized;
+      g_color_configurations["Old"].name = "Old";
+    }
   }
 
   // Install the new default configuration.
@@ -2017,10 +2261,12 @@ bool GFX_InitColorsAndMigrate(void)
   if (strcmp(SETTINGS_read_string("last_color_version","0.0"), RADIUM_COLOR_VERSION) != 0)
   {
     migrate_to_new_color_configurations();
+    convert_default_configuration_to_overrides();
     write_installed_default_color_signature();
     return true;
   }
 
+  convert_default_configuration_to_overrides();
   refresh_unmodified_default_configuration();
   migrate_menu_colors();
   write_installed_default_color_signature();
@@ -2070,6 +2316,9 @@ void GFX_RenameColorConfiguration(const QString &old_name, const QString &new_na
   g_color_configurations[new_name] = g_color_configurations[old_name];
   g_color_configurations.remove(old_name);
 
+  // Make sure a copied "Default" delta snapshot becomes a complete theme.
+  materialize_color_configuration(g_color_configurations[new_name]);
+
   g_color_configurations[new_name].name = new_name;
 	g_color_configurations[new_name].is_dirty = true; // The file still contains the old name.
 
@@ -2096,6 +2345,10 @@ void GFX_NewColorConfiguration(const QString &name)
   save_current_to_configuration(g_current_configuration_name);
 
   g_color_configurations[name] = g_color_configurations[g_current_configuration_name];
+
+  // The new configuration is a complete theme, not an override set.
+  materialize_color_configuration(g_color_configurations[name]);
+
   g_color_configurations[name].name = name;
 	g_color_configurations[name].is_dirty = true; // The configuration has no file on disk yet.
   
@@ -2173,7 +2426,7 @@ void GFX_SaveAllColorConfigurations(void)
 		if (it.value().is_dirty == false)
 			continue;
 
-		if (it.value().saveState(get_configuration_filename(it.key())))
+		if (it.value().saveState(get_configuration_filename(it.key()), &g_program_default_configuration))
 			it.value().is_dirty = false;
 	}
 }
@@ -2186,6 +2439,7 @@ void GFX_StoreCheckpoint(void)
 
   g_color_configurations["__checkpoint"] = g_color_configurations[g_current_configuration_name];
   g_color_configurations["__checkpoint"].name = "__checkpoint";
+  materialize_color_configuration(g_color_configurations["__checkpoint"]);
 }
 
 void GFX_RevertAllToCheckpoint(void)
