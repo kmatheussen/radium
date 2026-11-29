@@ -2,7 +2,7 @@
 # Users and packagers: Edit build_*.sh instead.
 #
 
-RADIUM_VERSION = 8.3.57
+RADIUM_VERSION = 8.4.55
 
 
 SHELL := /usr/bin/env bash

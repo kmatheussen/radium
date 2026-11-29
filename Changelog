@@ -1,3 +1,117 @@
+Changes 8.3.57 -> 8.4.55:
+* Editor: Display "Program is shutting down" when program is
+  shutting down.
+* Mac: Fix Radium crashing in macOS 27 (or possibly in
+  macos 26.4/6) if the window was not visible for maybe
+  4 minutes. (Other large software systems such as the Unreal
+  engine, ghostty/imgui/etc., have had similar crashes
+  and fixes.)
+* Mac: Use the Freetype font engine again. We switched to
+  to CoreText in Radium 5.4.2 because of a bug in Qt that crashed
+  the program when using Freetype, but this bug seems to have
+  been fixed now (popup menus doesn't seem to crash anymore). All
+  platforms should now look the same, finally.
+* Editor: Reduce row height by one pixel, tweak for the new
+  default font.
+* Editor: New default note background colors.
+* Preferences: Fix keyboard focus issues for the "HTML:"
+  input edit.
+* Gui/Editor: Lift "Poly" up to the same level as "Edit"; let
+  these two functionalities have their own colors and their own
+  buttons in the bottom bar. "Edit" is toggled by pressing Esc,
+  "Poly" is toggled by pressing "Tab". The default keybinding to
+  change window configuration is now CTRL + Tab instead of Tab.
+* MIDI Preferences: Don't ask for already added ports in the
+  "Add..." dialog
+* MIDI Preferences: Lay out the ports in a table instead.
+* Gui: Show main menu again by default
+* FaustDev2: Recompile when switching between interpreter and
+  llvm backend.
+* Linux: From now on, the binary release for Linux again includes
+  the FaustDev and FaustDev2 instruments with the LLVM backend.
+  Ealier, this didn't work, but we're trying again. Please report
+  if running LLVM code makes the program crash.
+* Demo songs: Fix error message about loud peak when starting to
+  play the Blowfish song. (Actually, fix song so that it doesn't
+  create a loud peak when starting to play.)
+* Sequencer: Add "Duplicate" seqblock entry to popup menu for both
+  audio and editor seqblocks.
+* Sequencer: Make the "Duplicate seqblock and block" entry only
+  show up on editor seqblocks.
+* Mixer: Remove the "Help" button.
+* Mixer: Adjust button positions.
+* Mixer: Add narrow-all and widen-all buttons to the top bar.
+* Mixer: Various improvements and fix some memory leaks.
+* Mixer: Make reconfiguring the mixer smoother.
+* Preset browser: Automatically create default preset directory
+  it it doesn't exist.
+* Editor: Fix track headers sometimes being cut off
+  after startup.
+* Mixer: Fix modular mixer becoming gigantic after previewing
+  a preset.
+* Sequencer: Fix error message popping up when scrolling the
+  "Tracks" tab up and down, and related problems.
+* FaustDev2: Fix various stability issues.
+* Linux: Fix using FaustDev2 instrument w/LLVM at the same time
+  as another library also links in LLVM. This e.g. fixes using
+  FaustDev2 w/LLVM on a computer with an AMD graphics driver.
+* Gui: Fix error messages sometimes popping up after re-opening
+  the keybinding editor.
+* GUI: Make it possible to assign MIDI note for keybindings. The
+  keybinding system stores MIDI port and MIDI note. Currently,
+  the lines in the config file starts with "#MIDI:" for these
+  assignments. This avoids error messages if running an older
+  version of Radium. We're probably going to remove "#MIDI:" from
+  the config files after a while though. Newer versions of Radium
+  just ignores "#MIDI".
+* Gui: Adjust default menu colors.
+* MIDI: Check during startup if assigned ports are available, and
+  ask what to do with ports that are note available
+  (ignore/delete/use different port).
+* MIDI Preferences: Add "Editor" checkbox to MIDI ports. When
+  the "Editor" checkbox is disabled, it won't be used to add
+  notes to the editor.
+* Preferences: When closing the dialog, only apply style-sheets
+  if a style-sheet color has been changed.
+* Editor: Create "Polyphonic mode", and make it the default.
+  Polyphonic mode means that pressing more than one key at the
+  same time adds polyphonic notes without having to press Shift.
+* MIDI Learn: Slider to improve incremental mode for controllers.
+  The slider sets how much to multiply values with, and it can
+  also be set to negative values.
+* MIDI Learn: Auto-adjust midi learn configuration dialog so all
+  sliders are visible.
+* Instruments: Show a "Can not send audio ..." message when trying
+  to enable a bus that would create a recursive signal graph.
+* Gui: Don't highlight disabled check boxes when mouse hovers.
+* Preferences: Use right font for "Number of CPUs"
+* Scheme listener: Implemented directly in the program. Supports
+  tabbing, looks much better, etc. etc.
+* Pd2: Fix "consistency check failed: pd_globallock" error in Pd
+  when creating unknown class.
+* Pd2: Add k_cext external, only linux and mac (win on request).
+  Also fixes various issues in k_cext and k_cfunc, etc.
+* Pd2: Fix another memory allocation from a realtime thread in Pd.
+* Menus: Add date to "Recent" menu entries.
+* Menus: Fix "Recent" menu not showing up in the top main menu
+  bar.
+* Menus: Fix background color of the "Recent" menu.
+* Menus: Reorganize the main menus a little bit.
+* Editor: Hopefully fix semi-rare situations where the editor
+  size doesn't use all space.
+* Pd2: Display signal connections in the Pd GUI in a thicker
+  yellow/black line instead of just thicker black line.
+* Instrument widget: Not necessary to auto-adjust height very
+  often anymore.
+* Transport bar: Show button info in status bar instead of
+  tooltip.
+* Startup: Reduced startup time.
+* API: Removed doAddNotesWhenReleasingKeys and
+  setAddNotesWhenReleasingKeys. Added doPolyphonicNoteInput,
+  setPolyphonicNoteInput and switchPolyphonicNoteInputOnOff.
+
+
+
 Changes 8.2.59 -> 8.3.57:
 * Editor/GPU: Always show message during startup if using the
   Null backend.
