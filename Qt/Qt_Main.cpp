@@ -5754,6 +5754,8 @@ int main(int argc, char **argv){
 
   determine_dpi_and_gfx_scale();
 
+  GFX_logFontEngine();
+
   if (g_has_gfx_scale)
     PLUGINHOST_set_global_gfx_scale(g_gfx_scale);
   
