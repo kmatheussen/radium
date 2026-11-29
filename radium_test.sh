@@ -31,6 +31,7 @@
 #   --backend opengl|null    GPU backend (default opengl)
 #   --fallback               Use the current $DISPLAY instead of Xvfb
 #   --keep-home              Keep the throwaway HOME directory
+#   --reuse-home DIR         Use a persistent HOME directory (implies --keep-home)
 #
 # Environment:
 #   RADIUM_TEST_STATE               Default state directory
@@ -65,6 +66,7 @@ state="${RADIUM_TEST_STATE:-/tmp/opencode/radium-test}"
 backend="${RADIUM_XVFB_BACKEND:-opengl}"
 fallback="${RADIUM_XVFB_FALLBACK:-0}"
 keep_home="${RADIUM_XVFB_KEEP_HOME:-0}"
+reuse_home="${RADIUM_XVFB_REUSE_TESTHOME:-}"
 start_timeout="${RADIUM_TEST_START_TIMEOUT:-180}"
 window_timeout="${RADIUM_TEST_WINDOW_TIMEOUT:-30}"
 settle="${RADIUM_TEST_SETTLE:-2}"
@@ -147,6 +149,7 @@ Global options (before the command):
   --backend opengl|null    GPU backend (default opengl)
   --fallback               Use the current $DISPLAY instead of Xvfb
   --keep-home              Keep the throwaway HOME directory
+  --reuse-home DIR         Use a persistent HOME directory (implies --keep-home)
   --start-timeout SECONDS  Wait this long for the control server (default 180)
   --window-timeout SECONDS Wait this long for the editor window (default 30)
   --settle SECONDS         Extra wait after the window appears (default 2)
@@ -188,6 +191,15 @@ while [ $# -gt 0 ]; do
       ;;
     --keep-home)
       keep_home=1
+      shift
+      ;;
+    --reuse-home)
+      [ $# -ge 2 ] || die "--reuse-home needs a directory"
+      reuse_home="$2"
+      shift 2
+      ;;
+    --reuse-home=*)
+      reuse_home="${1#--reuse-home=}"
       shift
       ;;
     --start-timeout)
@@ -280,6 +292,12 @@ esac
   die "fallback must be 0 or 1"
 [ "$keep_home" = 0 ] || [ "$keep_home" = 1 ] ||
   die "keep-home must be 0 or 1"
+
+if [ -n "$reuse_home" ]; then
+  mkdir -p "$reuse_home" || die "unable to create $reuse_home"
+  reuse_home="$(cd "$reuse_home" && pwd)"
+  keep_home=1
+fi
 
 require_positive_int "start timeout" "$start_timeout"
 require_positive_int "window timeout" "$window_timeout"
@@ -451,6 +469,7 @@ do_start() {
   RADIUM_XVFB_BACKEND="$backend" \
   RADIUM_XVFB_FALLBACK="$fallback" \
   RADIUM_XVFB_KEEP_HOME="$keep_home" \
+  RADIUM_XVFB_REUSE_TESTHOME="$reuse_home" \
   RADIUM_XVFB_STOP_TIMEOUT="$xvfb_stop_timeout" \
     nohup "$xvfb" "$@" >"$logfile" 2>&1 &
 
