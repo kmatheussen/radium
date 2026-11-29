@@ -43,6 +43,13 @@ class RhiWindow : public QWindow
 	std::atomic<bool> _please_shut_down_qrhi_thread{false};
 	std::atomic<bool> _qrhi_thread_has_shut_down{false};
 	std::atomic<bool> _stop_rendering{false};
+
+	// False while the window is not on screen (covered by other windows,
+	// minimised/hidden, or the display is asleep). Rendering in that state makes
+	// macOS leak one window-sized IOSurface per frame, so the render loop pauses.
+	std::atomic<bool> _window_is_on_screen{true};
+	bool _watching_window_visibility = false;
+	int _num_visibility_waits = 0;
 	
 public:
     RhiWindow(QRhi::Implementation graphicsApi);
@@ -52,6 +59,8 @@ public:
 
 	virtual ~RhiWindow()
 	{
+		MAIN_unwatch_window_visibility();
+
 		fprintf(stderr, "A1\n");
 
 		MAIN_put_event_sync([this]()
@@ -116,8 +125,13 @@ protected:
 
 private:
     void MAIN_init(const QFont &font);
+    void MAIN_watch_window_visibility(void);
+    void MAIN_unwatch_window_visibility(void);
+    void MAIN_refresh_window_visibility(void);
+    void MAIN_refresh_window_visibility_async(void);
     void QRHI_resizeSwapChain();
     void QRHI_render();
+    void QRHI_render_in_autorelease_pool();
 
     void exposeEvent(QExposeEvent *) override;
     bool event(QEvent *) override;
@@ -134,6 +148,7 @@ public:
 	void MAIN_put_event(std::function<void(void)> event);
 	void MAIN_put_event_sync(std::function<void(void)> event);
 	void QRHI_request_update_from_thread(void);
+	void MAIN_set_window_is_on_screen(bool is_on_screen);
 
 	static void QRHI_set_thread_priority(bool high);
 };
