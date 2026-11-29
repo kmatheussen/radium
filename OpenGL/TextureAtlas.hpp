@@ -232,6 +232,7 @@ private:
 		else
 			d._baseline = metrics.ascent();
 
+#if !defined(RELEASE)
 		printf("TEXT ATLAS METRICS: family=\"%s\", point_size=%g, pixel_size=%d, scale=%g, logical_ascent=%d, logical_height=%d, atlas_ascent=%d, atlas_descent=%d, atlas_height=%d, atlas_baseline=%d\n",
 		       orgfont.family().toUtf8().constData(),
 		       orgfont.pointSizeF(),
@@ -243,6 +244,7 @@ private:
 		       metrics.descent(),
 		       metrics.height(),
 		       d._baseline);
+#endif
 
         int atlasWidth = d._num_columns * d._char_width;
         int atlasHeight = d._num_rows * d._char_height;
