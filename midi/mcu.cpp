@@ -51,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../common/instruments_proc.h"
 #include "../common/patch_proc.h"
 #include "../api/api_proc.h"
+#include "../api/api_various_proc.h"
 #include "../embedded_scheme/s7extra_proc.h"
 
 #include "../audio/SoundPlugin.h"
@@ -59,6 +60,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../Qt/Qt_colors_proc.h"
 
 #include "OS_midi_proc.h"
+#include "midi_i_input_proc.h"
 #include "midi_ports_proc.h"
 
 #include "mcu_proc.h"
@@ -123,8 +125,10 @@ struct McuPort
 	int last_sent_select[8];
 	int last_sent_vpot[8];
 
-	// Fader bank / channel buttons.
-	int bank_offset = 0;
+	// Fader bank / channel buttons. Each focus mode has its own bank position.
+	int sequencer_bank_offset = 0;
+	int editor_bank_offset = 0;
+	int mixer_bank_offset = 0;
 	int last_sent_bank_left = -1;
 	int last_sent_bank_right = -1;
 	int last_sent_channel_left = -1;
@@ -137,7 +141,6 @@ struct McuPort
 	bool last_punching_state = false;
 
 	// Main display.
-	int last_sent_namevalue_button = -1;
 	int last_sent_timecode_button = -1;
 	int last_sent_smpte_led = -1;
 	int last_sent_beats_led = -1;
@@ -145,6 +148,11 @@ struct McuPort
 	char last_timecode[11];
 	bool timecode_needs_full_update = true;
 	bool last_timecode_bars_and_beats = false;
+
+	// Last sent LED state for buttons that can be assigned as keybindings.
+	int last_sent_keybinding_led[128];
+	bool keybinding_led_pressed[128];
+	int64_t last_keybinding_led_update = -100000;
 
 	// Used to avoid adding a new undo entry for every single fader message.
 	int64_t last_fader_input_time[9];
@@ -216,6 +224,12 @@ struct McuPort
 
 		for(int i=0 ; i<5 ; i++)
 			last_sent_transport[i] = -1;
+
+		for(int i=0 ; i<128 ; i++)
+		{
+			last_sent_keybinding_led[i] = -1;
+			keybinding_led_pressed[i] = false;
+		}
 	}
 };
 
@@ -229,6 +243,142 @@ static std::vector<McuPort*> g_ports;
 static bool g_sequencer_has_focus = false;
 static bool g_editor_has_focus = false;
 static bool g_mixer_has_focus = false;
+
+enum McuMode
+{
+	MCU_MODE_NONE = 0,
+	MCU_MODE_SEQUENCER,
+	MCU_MODE_EDITOR,
+	MCU_MODE_MIXER
+};
+
+static int g_fallback_mode = MCU_MODE_NONE;
+
+static bool mode_is_enabled(int mode)
+{
+	switch(mode)
+	{
+	case MCU_MODE_SEQUENCER:
+		return MCU_sequencer_enabled();
+	case MCU_MODE_EDITOR:
+		return MCU_editor_enabled();
+	case MCU_MODE_MIXER:
+		return MCU_mixer_enabled();
+	default:
+		return false;
+	}
+}
+
+static int get_focus_mode(void)
+{
+	if (MCU_sequencer_enabled() && g_sequencer_has_focus)
+		return MCU_MODE_SEQUENCER;
+
+	if (MCU_mixer_enabled() && g_mixer_has_focus)
+		return MCU_MODE_MIXER;
+
+	if (MCU_editor_enabled() && g_editor_has_focus)
+		return MCU_MODE_EDITOR;
+
+	return MCU_MODE_NONE;
+}
+
+static int get_active_mode(void)
+{
+	const int focus_mode = get_focus_mode();
+
+	if (focus_mode != MCU_MODE_NONE)
+		return focus_mode;
+
+	if (g_fallback_mode != MCU_MODE_NONE && mode_is_enabled(g_fallback_mode))
+		return g_fallback_mode;
+
+	return MCU_MODE_NONE;
+}
+
+static int get_bank_offset(const McuPort *port)
+{
+	switch(get_active_mode())
+	{
+	case MCU_MODE_SEQUENCER:
+		return port->sequencer_bank_offset;
+	case MCU_MODE_EDITOR:
+		return port->editor_bank_offset;
+	case MCU_MODE_MIXER:
+		return port->mixer_bank_offset;
+	default:
+		return 0;
+	}
+}
+
+static void set_bank_offset(McuPort *port, int bank_offset)
+{
+	switch(get_active_mode())
+	{
+	case MCU_MODE_SEQUENCER:
+		port->sequencer_bank_offset = bank_offset;
+		break;
+	case MCU_MODE_EDITOR:
+		port->editor_bank_offset = bank_offset;
+		break;
+	case MCU_MODE_MIXER:
+		port->mixer_bank_offset = bank_offset;
+		break;
+	}
+}
+
+static bool sequencer_mode_is_enabled(void)
+{
+	return get_active_mode() == MCU_MODE_SEQUENCER;
+}
+
+static bool editor_mode_active(void)
+{
+	return get_active_mode() == MCU_MODE_EDITOR;
+}
+
+static bool mixer_mode_active(void)
+{
+	return get_active_mode() == MCU_MODE_MIXER;
+}
+
+static bool any_port_shows_mode(int mode)
+{
+	for(McuPort *port : g_ports)
+	{
+		switch(mode)
+		{
+		case MCU_MODE_SEQUENCER:
+			if (port->was_sequencer_selected)
+				return true;
+			break;
+		case MCU_MODE_EDITOR:
+			if (port->was_editor_selected)
+				return true;
+			break;
+		case MCU_MODE_MIXER:
+			if (port->was_mixer_selected)
+				return true;
+			break;
+		}
+	}
+
+	return false;
+}
+
+static int get_fallback_mode(int disabled_mode)
+{
+	if (disabled_mode != MCU_MODE_MIXER && MCU_mixer_enabled())
+		return MCU_MODE_MIXER;
+
+	if (disabled_mode != MCU_MODE_SEQUENCER && MCU_sequencer_enabled())
+		return MCU_MODE_SEQUENCER;
+
+	if (disabled_mode != MCU_MODE_EDITOR && MCU_editor_enabled())
+		return MCU_MODE_EDITOR;
+
+	return MCU_MODE_NONE;
+}
 
 
 /*********************************************************/
@@ -503,31 +653,35 @@ static void change_bank(McuPort *port, int delta, bool whole_bank, bool editor_m
 
 	if (num_seqtracks <= 0)
 	{
-		port->bank_offset = 0;
+		set_bank_offset(port, 0);
 		return;
 	}
+
+	int bank_offset = get_bank_offset(port);
 
 	if (whole_bank)
 	{
 		if (delta > 0)
 		{
 			const int max_bank_offset = ((num_seqtracks - 1) / 8) * 8;
-			int next_offset = port->bank_offset + 8;
+			int next_offset = bank_offset + 8;
 
 			if (next_offset > max_bank_offset)
-				next_offset = port->bank_offset < max_bank_offset ? max_bank_offset : port->bank_offset;
+				next_offset = bank_offset < max_bank_offset ? max_bank_offset : bank_offset;
 
-			port->bank_offset = next_offset;
+			bank_offset = next_offset;
 		}
 		else
 		{
-			port->bank_offset = R_MAX(0, port->bank_offset - 8);
+			bank_offset = R_MAX(0, bank_offset - 8);
 		}
 	}
 	else
 	{
-		port->bank_offset = R_BOUNDARIES(0, port->bank_offset + delta, num_seqtracks - 1);
+		bank_offset = R_BOUNDARIES(0, bank_offset + delta, num_seqtracks - 1);
 	}
+
+	set_bank_offset(port, bank_offset);
 
 	port->panels_need_full_update = true;
 	port->last_panel_update = -100000;
@@ -676,6 +830,30 @@ static void set_fader_value(const FaderTarget &target, float fader)
 /**************** Mute / solo / record *******************/
 /*********************************************************/
 
+// Buttons that are not handled by the built-in MCU logic, but can be assigned
+// as MIDI keybindings in Radium. Their LEDs are lit while a keybinding exists
+// for the current MCU port and focus/mouse context.
+static const int g_mcu_keybinding_button_notes[] = {
+	0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
+	0x32, 0x33, 0x34,
+	0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
+	0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
+	0x46, 0x47, 0x48, 0x49,
+	0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+	0x50, 0x51, 0x52, 0x53,
+	0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
+	0x60, 0x61, 0x62, 0x63, 0x64, 0x65
+};
+
+static bool is_keybinding_button(int note)
+{
+	for(int candidate : g_mcu_keybinding_button_notes)
+		if (note == candidate)
+			return true;
+
+	return false;
+}
+
 enum
 {
 	MCU_NOTE_REC = 0x00,
@@ -697,6 +875,9 @@ enum
 
 static bool get_target_mute(const FaderTarget &target)
 {
+	if (target.mixer_mode)
+		return getInstrumentMute(target.instrument_id);
+
 	if (target.seqtracknum < 0)
 		return false;
 
@@ -705,6 +886,9 @@ static bool get_target_mute(const FaderTarget &target)
 
 static bool get_target_solo(const FaderTarget &target)
 {
+	if (target.mixer_mode)
+		return getInstrumentSolo(target.instrument_id);
+
 	if (target.seqtracknum < 0)
 		return false;
 
@@ -732,6 +916,12 @@ static bool get_target_selected(const FaderTarget &target)
 
 static void toggle_target_mute(const FaderTarget &target)
 {
+	if (target.mixer_mode)
+	{
+		switchInstrumentMute(target.instrument_id);
+		return;
+	}
+
 	if (target.seqtracknum < 0)
 		return;
 
@@ -740,6 +930,12 @@ static void toggle_target_mute(const FaderTarget &target)
 
 static void toggle_target_solo(const FaderTarget &target)
 {
+	if (target.mixer_mode)
+	{
+		switchInstrumentSolo(target.instrument_id);
+		return;
+	}
+
 	if (target.seqtracknum < 0)
 		return;
 
@@ -781,6 +977,23 @@ static void send_button_led_value(McuPort *port, int note, int value, int *last_
 static void send_button_led(McuPort *port, int note, bool is_on, int *last_sent)
 {
 	send_button_led_value(port, note, is_on ? 127 : 0, last_sent);
+}
+
+static void sync_keybinding_leds(McuPort *port, int64_t now)
+{
+	if (now - port->last_keybinding_led_update < 500)
+		return;
+
+	port->last_keybinding_led_update = now;
+
+	for(int note : g_mcu_keybinding_button_notes)
+	{
+		if (port->keybinding_led_pressed[note])
+			continue;
+
+		const bool has_keybinding = API_has_midi_keybinding(port->port_name->name, note);
+		send_button_led(port, note, has_keybinding, &port->last_sent_keybinding_led[note]);
+	}
 }
 
 static void sync_button_leds(McuPort *port, int fader, const FaderTarget &target)
@@ -843,6 +1056,9 @@ static void format_bars_and_beats(int64_t pos, char timecode[11])
 
 static void update_timecode_display(McuPort *port)
 {
+	if (port->output_port == NULL)
+		return;
+
 	const int64_t now = (int64_t)TIME_get_ms();
 
 	if (now - port->last_timecode_update < 100)
@@ -858,7 +1074,6 @@ static void update_timecode_display(McuPort *port)
 		port->timecode_needs_full_update = true;
 	}
 
-	send_button_led(port, 0x34, !show_bars_and_beats, &port->last_sent_namevalue_button);
 	send_button_led(port, 0x35, show_bars_and_beats, &port->last_sent_timecode_button);
 	send_button_led(port, 0x71, !show_bars_and_beats, &port->last_sent_smpte_led);
 	send_button_led(port, 0x72, show_bars_and_beats, &port->last_sent_beats_led);
@@ -905,18 +1120,29 @@ static void update_timecode_display(McuPort *port)
 	port->timecode_needs_full_update = false;
 }
 
+static void update_all_timecode_displays(void)
+{
+	for(McuPort *port : g_ports)
+	{
+		port->timecode_needs_full_update = true;
+		port->last_timecode_update = -100000;
+		update_timecode_display(port);
+	}
+}
+
 static void sync_bank_leds(McuPort *port, bool editor_mode, bool mixer_mode)
 {
 	const int num_seqtracks = get_num_bank_items(editor_mode, mixer_mode);
 	const int max_channel_offset = R_MAX(0, num_seqtracks - 1);
 	const int max_bank_offset = num_seqtracks > 0 ? ((num_seqtracks - 1) / 8) * 8 : 0;
 
-	port->bank_offset = R_BOUNDARIES(0, port->bank_offset, max_channel_offset);
+	int bank_offset = R_BOUNDARIES(0, get_bank_offset(port), max_channel_offset);
+	set_bank_offset(port, bank_offset);
 
-	send_button_led(port, MCU_NOTE_BANK_LEFT, port->bank_offset > 0, &port->last_sent_bank_left);
-	send_button_led(port, MCU_NOTE_BANK_RIGHT, port->bank_offset < max_bank_offset, &port->last_sent_bank_right);
-	send_button_led(port, MCU_NOTE_CHANNEL_LEFT, port->bank_offset > 0, &port->last_sent_channel_left);
-	send_button_led(port, MCU_NOTE_CHANNEL_RIGHT, port->bank_offset < max_channel_offset, &port->last_sent_channel_right);
+	send_button_led(port, MCU_NOTE_BANK_LEFT, bank_offset > 0, &port->last_sent_bank_left);
+	send_button_led(port, MCU_NOTE_BANK_RIGHT, bank_offset < max_bank_offset, &port->last_sent_bank_right);
+	send_button_led(port, MCU_NOTE_CHANNEL_LEFT, bank_offset > 0, &port->last_sent_channel_left);
+	send_button_led(port, MCU_NOTE_CHANNEL_RIGHT, bank_offset < max_channel_offset, &port->last_sent_channel_right);
 }
 
 static void sync_transport_leds(McuPort *port)
@@ -953,6 +1179,14 @@ static void sync_transport_leds(McuPort *port)
 
 static float get_target_pan(const FaderTarget &target)
 {
+	if (target.mixer_mode)
+	{
+		if (!instrumentEffectExists(target.instrument_id, "System Pan"))
+			return -1.0f;
+
+		return getStoredInstrumentEffect(target.instrument_id, "System Pan");
+	}
+
 	if (target.seqtracknum < 0 || !target.for_audiofiles)
 		return -1.0f;
 
@@ -1039,7 +1273,7 @@ static void set_target_pan(const FaderTarget &target, float pan)
 
 static void reset_target_pan(const FaderTarget &target)
 {
-	if (target.seqtracknum < 0 || !target.for_audiofiles)
+	if (!target.mixer_mode && (target.seqtracknum < 0 || !target.for_audiofiles))
 		return;
 
 	if (!instrumentEffectExists(target.instrument_id, "System Pan"))
@@ -1050,7 +1284,8 @@ static void reset_target_pan(const FaderTarget &target)
 	resetInstrumentEffect(target.instrument_id, "System Pan");
 	closeUndo();
 
-	SEQUENCER_update(SEQUPDATE_HEADERS);
+	if (!target.mixer_mode)
+		SEQUENCER_update(SEQUPDATE_HEADERS);
 }
 
 static int g_jog_moves_by_bars = -1;
@@ -1083,6 +1318,8 @@ void MCU_set_display_bars_and_beats(bool show_bars_and_beats)
 {
 	g_display_bars_and_beats = show_bars_and_beats ? 1 : 0;
 	SETTINGS_write_string("mcu_display_mode", show_bars_and_beats ? "bbt" : "smpte");
+
+	update_all_timecode_displays();
 }
 
 bool MCU_editor_touch_selects_track(void)
@@ -1097,6 +1334,100 @@ void MCU_set_editor_touch_selects_track(bool doit)
 {
 	g_editor_touch_selects_track = doit ? 1 : 0;
 	SETTINGS_write_bool("mcu_editor_touch_selects_track", doit);
+}
+
+static int g_editor_enabled = -1;
+static int g_mixer_enabled = -1;
+static int g_sequencer_enabled = -1;
+
+bool MCU_editor_enabled(void)
+{
+	if (g_editor_enabled < 0)
+		g_editor_enabled = SETTINGS_read_bool("mcu_enabled_for_editor", true) ? 1 : 0;
+
+	return g_editor_enabled != 0;
+}
+
+void MCU_set_editor_enabled(bool enabled)
+{
+	const bool was_active = get_active_mode() == MCU_MODE_EDITOR || any_port_shows_mode(MCU_MODE_EDITOR);
+
+	g_editor_enabled = enabled ? 1 : 0;
+	SETTINGS_write_bool("mcu_enabled_for_editor", enabled);
+
+	if (enabled)
+	{
+		const int focus_mode = get_focus_mode();
+
+		if (focus_mode == MCU_MODE_EDITOR)
+			g_fallback_mode = MCU_MODE_NONE;
+		else if (focus_mode == MCU_MODE_NONE)
+			g_fallback_mode = MCU_MODE_EDITOR;
+	}
+	else if (was_active)
+	{
+		g_fallback_mode = get_fallback_mode(MCU_MODE_EDITOR);
+	}
+}
+
+bool MCU_mixer_enabled(void)
+{
+	if (g_mixer_enabled < 0)
+		g_mixer_enabled = SETTINGS_read_bool("mcu_enabled_for_mixer", true) ? 1 : 0;
+
+	return g_mixer_enabled != 0;
+}
+
+void MCU_set_mixer_enabled(bool enabled)
+{
+	const bool was_active = get_active_mode() == MCU_MODE_MIXER || any_port_shows_mode(MCU_MODE_MIXER);
+
+	g_mixer_enabled = enabled ? 1 : 0;
+	SETTINGS_write_bool("mcu_enabled_for_mixer", enabled);
+
+	if (enabled)
+	{
+		const int focus_mode = get_focus_mode();
+
+		if (focus_mode == MCU_MODE_MIXER)
+			g_fallback_mode = MCU_MODE_NONE;
+		else if (focus_mode == MCU_MODE_NONE)
+			g_fallback_mode = MCU_MODE_MIXER;
+	}
+	else if (was_active)
+	{
+		g_fallback_mode = get_fallback_mode(MCU_MODE_MIXER);
+	}
+}
+
+bool MCU_sequencer_enabled(void)
+{
+	if (g_sequencer_enabled < 0)
+		g_sequencer_enabled = SETTINGS_read_bool("mcu_enabled_for_sequencer", true) ? 1 : 0;
+
+	return g_sequencer_enabled != 0;
+}
+
+void MCU_set_sequencer_enabled(bool enabled)
+{
+	const bool was_active = get_active_mode() == MCU_MODE_SEQUENCER || any_port_shows_mode(MCU_MODE_SEQUENCER);
+
+	g_sequencer_enabled = enabled ? 1 : 0;
+	SETTINGS_write_bool("mcu_enabled_for_sequencer", enabled);
+
+	if (enabled)
+	{
+		const int focus_mode = get_focus_mode();
+
+		if (focus_mode == MCU_MODE_SEQUENCER)
+			g_fallback_mode = MCU_MODE_NONE;
+		else if (focus_mode == MCU_MODE_NONE)
+			g_fallback_mode = MCU_MODE_SEQUENCER;
+	}
+	else if (was_active)
+	{
+		g_fallback_mode = get_fallback_mode(MCU_MODE_SEQUENCER);
+	}
 }
 
 static int64_t find_grid_start_at_or_before(int64_t pos, GridType grid_type)
@@ -1180,9 +1511,10 @@ static void process_vpot_message(McuPort *port, int controller, int value)
 		return;
 	}
 
-	const bool editor_mode = g_editor_has_focus && !g_sequencer_has_focus && !g_mixer_has_focus;
+	const bool editor_mode = editor_mode_active();
+	const bool mixer_mode = mixer_mode_active();
 
-	if (!g_sequencer_has_focus && !editor_mode)
+	if (!sequencer_mode_is_enabled() && !editor_mode && !mixer_mode)
 		return;
 
 	if (controller < 0x10 || controller >= 0x18)
@@ -1190,7 +1522,7 @@ static void process_vpot_message(McuPort *port, int controller, int value)
 
 	const int fader = controller - 0x10;
 
-	FaderTarget target = get_fader_target(fader, port->bank_offset, editor_mode, false);
+	FaderTarget target = get_fader_target(fader, get_bank_offset(port), editor_mode, mixer_mode);
 
 	const float sign = (value & 0x40) == 0 ? 1.0f : -1.0f;
 	int ticks = value & 0x3f;
@@ -1223,7 +1555,7 @@ static void process_vpot_message(McuPort *port, int controller, int value)
 		return;
 	}
 
-	if (target.seqtracknum < 0 || !target.for_audiofiles)
+	if (!target.mixer_mode && (target.seqtracknum < 0 || !target.for_audiofiles))
 		return;
 
 	if (!instrumentEffectExists(target.instrument_id, "System Pan"))
@@ -1243,7 +1575,8 @@ static void process_vpot_message(McuPort *port, int controller, int value)
 
 	set_target_pan(target, pan + delta);
 
-	SEQUENCER_update(SEQUPDATE_HEADERS);
+	if (!target.mixer_mode)
+		SEQUENCER_update(SEQUPDATE_HEADERS);
 }
 
 
@@ -1541,6 +1874,13 @@ static QColor get_editor_target_color(const FaderTarget &target)
 	return color.isValid() ? color : QColor(Qt::white);
 }
 
+static bool use_yellow_xtouch_color(instrument_t instrument_id)
+{
+	struct Patch *patch = PATCH_get_from_id(instrument_id);
+
+	return patch != NULL && (patch->color & 0x00ffffff) == 0x00532800;
+}
+
 static int color_to_closest_xtouch_color(const QColor &color)
 {
 	if (!color.isValid())
@@ -1672,7 +2012,7 @@ static void update_track_panels(McuPort *port, bool force, bool editor_mode, boo
 
 	for(int fader=0 ; fader<8 ; fader++)
 	{
-		FaderTarget target = get_fader_target(fader, port->bank_offset, editor_mode, mixer_mode);
+		FaderTarget target = get_fader_target(fader, get_bank_offset(port), editor_mode, mixer_mode);
 		const int pos = fader * 7;
 
 		colors[fader] = 0; // Off
@@ -1682,13 +2022,23 @@ static void update_track_panels(McuPort *port, bool force, bool editor_mode, boo
 			const int mixer_track_num = target.mixer_index + 1;
 			copy_number_and_name_6(mixer_track_num, getInstrumentName(target.instrument_id), &line1[pos]);
 
-			const float fader_value = get_fader_value(target);
+			const float pan = get_target_pan(target);
 
-			if (fader_value >= 0.0f)
-				format_volume_6(fader_to_db(fader_value), &line2[pos]);
+			if (now < port->pan_display_until[fader] && pan >= 0.0f)
+				format_pan_6(pan, &line2[pos]);
+			else
+			{
+				const float fader_value = get_fader_value(target);
 
-			QColor color(getInstrumentColor(target.instrument_id, true));
-			colors[fader] = color_to_closest_xtouch_color(color);
+				if (fader_value >= 0.0f)
+					format_volume_6(fader_to_db(fader_value), &line2[pos]);
+			}
+
+			if (use_yellow_xtouch_color(target.instrument_id))
+				colors[fader] = 3; // Yellow
+			else
+				colors[fader] = color_to_closest_xtouch_color(QColor(getInstrumentColor(target.instrument_id, true)));
+
 			continue;
 		}
 
@@ -1706,7 +2056,11 @@ static void update_track_panels(McuPort *port, bool force, bool editor_mode, boo
 			else
 				format_normalized_6(getTrackVolume(target.tracknum, -1, -1), &line2[pos]);
 
-			colors[fader] = color_to_closest_xtouch_color(get_editor_target_color(target));
+			if (isLegalInstrument(instrument_id) && use_yellow_xtouch_color(instrument_id))
+				colors[fader] = 3; // Yellow
+			else
+				colors[fader] = color_to_closest_xtouch_color(get_editor_target_color(target));
+
 			continue;
 		}
 
@@ -1727,7 +2081,10 @@ static void update_track_panels(McuPort *port, bool force, bool editor_mode, boo
 				format_volume_6(fader_to_db(fader_value), &line2[pos]);
 		}
 
-		colors[fader] = color_to_xtouch_color(get_target_color(target));
+		if (target.for_audiofiles && use_yellow_xtouch_color(target.instrument_id))
+			colors[fader] = 3; // Yellow
+		else
+			colors[fader] = color_to_xtouch_color(get_target_color(target));
 	}
 
 	if (force || memcmp(port->last_line1, line1, 55) != 0)
@@ -1789,9 +2146,14 @@ static radium::MidiOutputPort *open_output_port(McuPort *port)
 
 		port->last_sent_bank_left = -1;
 		port->last_sent_bank_right = -1;
+		port->last_keybinding_led_update = -100000;
+		for(int i=0 ; i<128 ; i++)
+		{
+			port->last_sent_keybinding_led[i] = -1;
+			port->keybinding_led_pressed[i] = false;
+		}
 		port->last_sent_channel_left = -1;
 		port->last_sent_channel_right = -1;
-		port->last_sent_namevalue_button = -1;
 		port->last_sent_timecode_button = -1;
 		port->last_sent_smpte_led = -1;
 		port->last_sent_beats_led = -1;
@@ -1895,17 +2257,17 @@ static void process_fader_message(McuPort *port, int byte1, int byte2, int byte3
 	if (fader > 8)
 		return;
 
-	const bool editor_mode = g_editor_has_focus && !g_sequencer_has_focus && !g_mixer_has_focus;
-	const bool mixer_mode = g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus;
+	const bool editor_mode = editor_mode_active();
+	const bool mixer_mode = mixer_mode_active();
 
 	// The master fader is global. Channel faders require editor, mixer, or sequencer focus.
-	if (!g_sequencer_has_focus && !editor_mode && !mixer_mode && fader != 8)
+	if (!sequencer_mode_is_enabled() && !editor_mode && !mixer_mode && fader != 8)
 		return;
 
 	const int value = (byte2 & 0x7f) | ((byte3 & 0x7f) << 7);
 	const float fader_value = int_to_fader(value);
 
-	FaderTarget target = get_fader_target(fader, port->bank_offset, editor_mode, mixer_mode);
+	FaderTarget target = get_fader_target(fader, get_bank_offset(port), editor_mode, mixer_mode);
 	if (target.seqtracknum < 0 && !target.is_master && !target.editor_mode && !target.mixer_mode)
 		return;
 
@@ -1939,43 +2301,112 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 {
 	// MCU buttons send note-on with velocity 127 on press and either note-off
 	// or note-on with velocity 0 on release.
-	if ((byte1 & 0xf0) != 0x90 || velocity == 0)
+	if ((byte1 & 0xf0) != 0x90)
 		return;
+
+	if (velocity == 0)
+	{
+		if (is_keybinding_button(note) && port->keybinding_led_pressed[note])
+		{
+			port->keybinding_led_pressed[note] = false;
+			send_button_led(port, note, API_has_midi_keybinding(port->port_name->name, note), &port->last_sent_keybinding_led[note]);
+		}
+
+		return;
+	}
+
+	if (MIDI_keybinding_grab_active())
+	{
+		API_has_grabbed_midi_keybinding(port->port_name->name, note);
+		return;
+	}
+
+	if (is_keybinding_button(note))
+	{
+		if (API_handle_midi_keybinding(port->port_name->name, note))
+		{
+			send_button_led(port, note, false, &port->last_sent_keybinding_led[note]);
+			port->keybinding_led_pressed[note] = true;
+			return;
+		}
+	}
+
+	const bool editor_mode = editor_mode_active();
+	const bool mixer_mode = mixer_mode_active();
+	const bool sequencer_mode = sequencer_mode_is_enabled();
+	const bool any_mode = editor_mode || mixer_mode || sequencer_mode;
 
 	// Fader bank/channel controls.
 	if (note == MCU_NOTE_BANK_LEFT)
 	{
-		change_bank(port, -1, true, g_editor_has_focus && !g_sequencer_has_focus, g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus);
+		if (any_mode)
+			change_bank(port, -1, true, editor_mode, mixer_mode);
 		return;
 	}
 
 	if (note == MCU_NOTE_BANK_RIGHT)
 	{
-		change_bank(port, 1, true, g_editor_has_focus && !g_sequencer_has_focus, g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus);
+		if (any_mode)
+			change_bank(port, 1, true, editor_mode, mixer_mode);
 		return;
 	}
 
 	if (note == MCU_NOTE_CHANNEL_LEFT)
 	{
-		change_bank(port, -1, false, g_editor_has_focus && !g_sequencer_has_focus, g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus);
+		if (any_mode)
+			change_bank(port, -1, false, editor_mode, mixer_mode);
 		return;
 	}
 
 	if (note == MCU_NOTE_CHANNEL_RIGHT)
 	{
-		change_bank(port, 1, false, g_editor_has_focus && !g_sequencer_has_focus, g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus);
+		if (any_mode)
+			change_bank(port, 1, false, editor_mode, mixer_mode);
 		return;
 	}
 
-	const bool editor_mode = g_editor_has_focus && !g_sequencer_has_focus;
-	const bool mixer_mode = g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus;
-
 	if (mixer_mode)
 	{
+		if (note >= MCU_NOTE_MUTE && note < MCU_NOTE_MUTE + 8)
+		{
+			const int fader = note - MCU_NOTE_MUTE;
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
+
+			if (target.mixer_mode)
+				toggle_target_mute(target);
+
+			return;
+		}
+
+		if (note >= MCU_NOTE_SOLO && note < MCU_NOTE_SOLO + 8)
+		{
+			const int fader = note - MCU_NOTE_SOLO;
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
+
+			if (target.mixer_mode)
+				toggle_target_solo(target);
+
+			return;
+		}
+
+		if (note >= 0x20 && note < 0x28)
+		{
+			const int fader = note - 0x20;
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
+
+			if (target.mixer_mode)
+			{
+				port->pan_display_until[fader] = (int64_t)TIME_get_ms() + 1000;
+				reset_target_pan(target);
+			}
+
+			return;
+		}
+
 		if (note >= MCU_NOTE_SELECT && note < MCU_NOTE_SELECT + 8)
 		{
 			const int fader = note - MCU_NOTE_SELECT;
-			FaderTarget target = get_fader_target(fader, port->bank_offset, false, true);
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
 
 			if (target.mixer_mode)
 				setCurrentInstrument(target.instrument_id, false, false);
@@ -1989,7 +2420,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		if (note >= MCU_NOTE_MUTE && note < MCU_NOTE_MUTE + 8)
 		{
 			const int fader = note - MCU_NOTE_MUTE;
-			FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
 			if (target.editor_mode)
 				switchTrackOn(target.tracknum, -1);
@@ -2004,7 +2435,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		if (note >= MCU_NOTE_SELECT && note < MCU_NOTE_SELECT + 8)
 		{
 			const int fader = note - MCU_NOTE_SELECT;
-			FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
 			if (target.editor_mode)
 			{
@@ -2020,7 +2451,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		if (note >= 0x20 && note < 0x28)
 		{
 			const int fader = note - 0x20;
-			FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
 			if (target.editor_mode)
 			{
@@ -2035,7 +2466,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		if (note >= 0x68 && note < 0x70)
 		{
 			const int fader = note - 0x68;
-			FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
 			if (target.editor_mode && MCU_editor_touch_selects_track())
 				selectTrack(target.tracknum, -1);
@@ -2070,9 +2501,10 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		return;
 	}
 
-	// Both buttons beside the main display toggle between SMPTE timecode
-	// and bars and beats.
-	if (note == 0x34 || note == 0x35)
+	// The right button beside the main display toggles between SMPTE
+	// timecode and bars and beats. The left button is a normal button and can
+	// be assigned as a keybinding.
+	if (note == 0x35)
 	{
 		MCU_set_display_bars_and_beats(!MCU_display_bars_and_beats());
 		return;
@@ -2088,7 +2520,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		return;
 	}
 
-	if (!g_sequencer_has_focus)
+	if (!sequencer_mode_is_enabled())
 		return;
 
 	int fader;
@@ -2105,7 +2537,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 	else
 		return;
 
-	FaderTarget target = get_fader_target(fader, port->bank_offset, false, false);
+	FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, false);
 	if (target.seqtracknum < 0)
 		return;
 
@@ -2162,7 +2594,8 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 	// Global controls, such as the transport buttons, should light up as soon
 	// as the MCU device is detected, independently of sequencer keyboard focus.
 	sync_transport_leds(port);
-	sync_bank_leds(port, g_editor_has_focus && !g_sequencer_has_focus, g_mixer_has_focus && !g_sequencer_has_focus && !g_editor_has_focus);
+	sync_bank_leds(port, editor_mode_active(), mixer_mode_active());
+	sync_keybinding_leds(port, now);
 	update_timecode_display(port);
 
 	{
@@ -2172,8 +2605,8 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 	if (!sequencer_has_focus)
 	{
-		const bool editor_has_focus = g_editor_has_focus && !g_mixer_has_focus;
-		const bool mixer_has_focus = g_mixer_has_focus && !g_editor_has_focus;
+		const bool editor_has_focus = editor_mode_active();
+		const bool mixer_has_focus = mixer_mode_active();
 
 		if (port->was_sequencer_selected)
 		{
@@ -2197,7 +2630,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			if (!port->was_mixer_selected)
 			{
 				for(int fader=0 ; fader<8 ; fader++)
-					force_sync_fader(port, fader, get_fader_target(fader, port->bank_offset, false, true));
+					force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), false, true));
 
 				port->panels_need_full_update = true;
 				port->last_panel_update = -100000;
@@ -2207,7 +2640,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			{
 				for(int fader=0 ; fader<8 ; fader++)
 				{
-					FaderTarget target = get_fader_target(fader, port->bank_offset, false, true);
+					FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
 					update_fader_motor(port, fader, target, now);
 				}
 			}
@@ -2220,14 +2653,14 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 			for(int fader=0 ; fader<8 ; fader++)
 			{
-				FaderTarget target = get_fader_target(fader, port->bank_offset, false, true);
+				FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
 				const bool is_selected = target.mixer_mode && getCurrentInstrument().id == target.instrument_id.id;
 
-				send_button_led(port, MCU_NOTE_MUTE + fader, false, &port->last_sent_mute[fader]);
-				send_button_led(port, MCU_NOTE_SOLO + fader, false, &port->last_sent_solo[fader]);
+				send_button_led(port, MCU_NOTE_MUTE + fader, get_target_mute(target), &port->last_sent_mute[fader]);
+				send_button_led(port, MCU_NOTE_SOLO + fader, get_target_solo(target), &port->last_sent_solo[fader]);
 				send_button_led(port, MCU_NOTE_REC + fader, false, &port->last_sent_rec[fader]);
 				send_button_led(port, MCU_NOTE_SELECT + fader, is_selected, &port->last_sent_select[fader]);
-				send_vpot_led(port, fader, -1.0f);
+				send_vpot_led(port, fader, get_target_pan(target));
 
 				process_target_meter(port, fader, target, update_meters);
 			}
@@ -2255,7 +2688,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			if (!port->was_editor_selected)
 			{
 				for(int fader=0 ; fader<8 ; fader++)
-					force_sync_fader(port, fader, get_fader_target(fader, port->bank_offset, true, false));
+					force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), true, false));
 
 				port->panels_need_full_update = true;
 				port->last_panel_update = -100000;
@@ -2265,7 +2698,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			{
 				for(int fader=0 ; fader<8 ; fader++)
 				{
-					FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+					FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 					update_fader_motor(port, fader, target, now);
 				}
 			}
@@ -2278,7 +2711,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 			for(int fader=0 ; fader<8 ; fader++)
 			{
-				FaderTarget target = get_fader_target(fader, port->bank_offset, true, false);
+				FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 				const bool has_track = target.editor_mode;
 				const bool is_disabled = has_track && !trackOn(target.tracknum, -1, -1);
 				const bool is_selected = has_track && getCurrentTrack(-1) == target.tracknum;
@@ -2330,7 +2763,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			port->last_sent_vpot[fader] = -1;
 
 		for(int fader=0 ; fader<8 ; fader++)
-			force_sync_fader(port, fader, get_fader_target(fader, port->bank_offset, false, false));
+			force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), false, false));
 
 		force_sync_fader(port, 8, get_fader_target(8, 0, false, false));
 
@@ -2346,7 +2779,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 	for(int fader=0 ; fader<8 ; fader++)
 	{
-		FaderTarget target = get_fader_target(fader, port->bank_offset, false, false);
+		FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, false);
 
 		update_fader_motor(port, fader, target, now);
 
@@ -2412,6 +2845,15 @@ void MCU_remove_port(const char *port_name_c)
 	}
 }
 
+void MCU_recalibrate_faders(void)
+{
+	uint8_t data[] = {0xf0, 0x00, 0x00, 0x66, 0x14, 0x09, 0x00, 0xf7};
+
+	for(McuPort *port : g_ports)
+		if (port->output_port != NULL)
+			MIDIPORT_send_sysex(port->output_port, sizeof(data), data);
+}
+
 void MCU_call_very_often(void)
 {
 	if (root == NULL || root->song == NULL)
@@ -2419,7 +2861,7 @@ void MCU_call_very_often(void)
 
 	drain_messages();
 
-	const bool sequencer_has_focus = g_sequencer_has_focus;
+	const bool sequencer_has_focus = sequencer_mode_is_enabled();
 
 	for(McuPort *port : g_ports)
 		process_port(port, sequencer_has_focus);
@@ -2428,14 +2870,23 @@ void MCU_call_very_often(void)
 void MCU_set_sequencer_has_focus(bool has_focus)
 {
 	g_sequencer_has_focus = has_focus;
+
+	if (has_focus && MCU_sequencer_enabled())
+		g_fallback_mode = MCU_MODE_NONE;
 }
 
 void MCU_set_editor_has_focus(bool has_focus)
 {
 	g_editor_has_focus = has_focus;
+
+	if (has_focus && MCU_editor_enabled())
+		g_fallback_mode = MCU_MODE_NONE;
 }
 
 void MCU_set_mixer_has_focus(bool has_focus)
 {
 	g_mixer_has_focus = has_focus;
+
+	if (has_focus && MCU_mixer_enabled())
+		g_fallback_mode = MCU_MODE_NONE;
 }

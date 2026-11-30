@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QLineEdit>
 #include <QPushButton>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGroupBox>
 #include <QRadioButton>
 #include <QVBoxLayout>
@@ -464,6 +465,10 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   QRadioButton *mcu_display_smpte = NULL;
   QRadioButton *mcu_display_bbt = NULL;
   QCheckBox *mcu_editor_touch_select = NULL;
+  QComboBox *mcu_port_combo = NULL;
+  QCheckBox *mcu_enable_editor = NULL;
+  QCheckBox *mcu_enable_mixer = NULL;
+  QCheckBox *mcu_enable_sequencer = NULL;
   MyColorDialog _color_dialog;
   Vst_paths_widget *vst_widget = new Vst_paths_widget;
   
@@ -514,7 +519,38 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
 
       QVBoxLayout *mcu_layout = new QVBoxLayout(mcu_tab);
 
-      QGroupBox *jog_group = new QGroupBox("Jog wheel", mcu_tab);
+      QGroupBox *mcu_group = new QGroupBox("MCU", mcu_tab);
+      QVBoxLayout *mcu_group_layout = new QVBoxLayout(mcu_group);
+
+      QLabel *extender_note = new QLabel(mcu_group);
+      extender_note->setTextFormat(Qt::RichText);
+      extender_note->setText("<html><head/><body><p><span style=\" font-size:12pt; font-weight:600; color:#00007f;\">Note: MCU extenders are not supported yet.</span></p></body></html>");
+      extender_note->setWordWrap(true);
+      mcu_group_layout->addWidget(extender_note);
+
+      QGroupBox *port_group = new QGroupBox("MIDI port", mcu_group);
+      QVBoxLayout *port_layout = new QVBoxLayout(port_group);
+
+      mcu_port_combo = new QComboBox(port_group);
+      mcu_port_combo->setToolTip("Select the MIDI input port used by the MCU. Selecting an available port here adds it to Radium's MIDI input ports.");
+      port_layout->addWidget(mcu_port_combo);
+
+      mcu_group_layout->addWidget(port_group);
+
+      QGroupBox *enable_group = new QGroupBox("Enable for", mcu_group);
+      QHBoxLayout *enable_layout = new QHBoxLayout(enable_group);
+
+      mcu_enable_editor = new QCheckBox("Editor", enable_group);
+      mcu_enable_mixer = new QCheckBox("Mixer", enable_group);
+      mcu_enable_sequencer = new QCheckBox("Sequencer", enable_group);
+      enable_layout->addWidget(mcu_enable_editor);
+      enable_layout->addWidget(mcu_enable_mixer);
+      enable_layout->addWidget(mcu_enable_sequencer);
+      enable_layout->addStretch(1);
+
+      mcu_group_layout->addWidget(enable_group);
+
+      QGroupBox *jog_group = new QGroupBox("Jog wheel", mcu_group);
       QVBoxLayout *jog_layout = new QVBoxLayout(jog_group);
 
       mcu_jog_beat = new QRadioButton("Beat", jog_group);
@@ -522,9 +558,9 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       jog_layout->addWidget(mcu_jog_beat);
       jog_layout->addWidget(mcu_jog_bar);
 
-      mcu_layout->addWidget(jog_group);
+      mcu_group_layout->addWidget(jog_group);
 
-      QGroupBox *display_group = new QGroupBox("Main display", mcu_tab);
+      QGroupBox *display_group = new QGroupBox("Main display", mcu_group);
       QVBoxLayout *display_layout = new QVBoxLayout(display_group);
 
       mcu_display_smpte = new QRadioButton("SMPTE timecode (HH MMSS FF)", display_group);
@@ -532,18 +568,81 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       display_layout->addWidget(mcu_display_smpte);
       display_layout->addWidget(mcu_display_bbt);
 
-      mcu_layout->addWidget(display_group);
+      mcu_group_layout->addWidget(display_group);
 
-      QGroupBox *editor_group = new QGroupBox("Editor", mcu_tab);
+      QGroupBox *editor_group = new QGroupBox("Editor", mcu_group);
       QVBoxLayout *editor_layout = new QVBoxLayout(editor_group);
 
       mcu_editor_touch_select = new QCheckBox("Fader touch selects track", editor_group);
       editor_layout->addWidget(mcu_editor_touch_select);
 
-      mcu_layout->addWidget(editor_group);
+      mcu_group_layout->addWidget(editor_group);
+
+      QPushButton *recalibrate_faders_button = new QPushButton("Recalibrate faders", mcu_group);
+      recalibrate_faders_button->setToolTip("Recalibrate the motorized faders on the MCU. This is a hardware command and may move the faders.");
+
+      QHBoxLayout *recalibrate_faders_layout = new QHBoxLayout;
+      recalibrate_faders_layout->addWidget(recalibrate_faders_button);
+      recalibrate_faders_layout->addStretch(1);
+
+      mcu_group_layout->addLayout(recalibrate_faders_layout);
+
+      mcu_layout->addWidget(mcu_group);
       mcu_layout->addStretch(1);
 
-      tabWidget->insertTab(tabWidget->indexOf(MIDI) + 1, mcu_tab, "MCU");
+      tabWidget->insertTab(tabWidget->indexOf(MIDI) + 1, mcu_tab, "HW Mixer Ctrls");
+
+      connect(mcu_port_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index)
+      {
+        if (_initing || _is_updating_widgets || index < 0)
+          return;
+
+        const QString selected_name = mcu_port_combo->itemData(index).toString();
+
+        if (selected_name.isEmpty() == false && MIDI_has_editor_input_port(selected_name.toUtf8().constData()) == false)
+          MIDI_add_editor_input_port_with_flags(selected_name.toUtf8().constData(), false, true);
+
+        int num_input_ports;
+        const char **input_port_names = MIDIPORT_get_editor_input_ports(&num_input_ports);
+
+        for(int i = 0 ; i < num_input_ports ; i++)
+        {
+          const char *port_name = input_port_names[i];
+          const bool should_be_mcu = selected_name.isEmpty() == false && selected_name == QString::fromUtf8(port_name);
+
+          if (MIDI_editor_input_port_is_mcu(port_name) != should_be_mcu)
+            MIDI_set_editor_input_port_is_mcu(port_name, should_be_mcu);
+        }
+      });
+
+      connect(recalibrate_faders_button, &QPushButton::clicked, this, []()
+      {
+        MCU_recalibrate_faders();
+      });
+
+      connect(mcu_enable_editor, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_editor_enabled(checked);
+      });
+
+      connect(mcu_enable_mixer, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_mixer_enabled(checked);
+      });
+
+      connect(mcu_enable_sequencer, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_sequencer_enabled(checked);
+      });
 
       connect(mcu_jog_beat, &QRadioButton::toggled, this, [this](bool checked)
       {
@@ -1230,6 +1329,60 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
     }
 
     // MCU
+    if (mcu_port_combo != NULL)
+    {
+      mcu_port_combo->clear();
+      mcu_port_combo->addItem("None", QString());
+
+      int num_input_ports;
+      const char **input_port_names = MIDIPORT_get_editor_input_ports(&num_input_ports);
+      int selected_index = 0;
+
+      QStringList port_names;
+
+      for(int i = 0 ; i < num_input_ports ; i++)
+      {
+        const char *port_name = input_port_names[i];
+        const QString name = QString::fromUtf8(port_name);
+
+        if (MIDI_OS_is_own_port_name(port_name))
+        {
+          if (MIDI_editor_input_port_is_mcu(port_name))
+            MIDI_set_editor_input_port_is_mcu(port_name, false);
+          continue;
+        }
+
+        mcu_port_combo->addItem(name, name);
+        port_names.push_back(name);
+
+        if (MIDI_editor_input_port_is_mcu(port_name))
+          selected_index = mcu_port_combo->count() - 1;
+      }
+
+      int num_available_ports;
+      const char **available_port_names = MIDI_OS_getInputPortNames(&num_available_ports);
+
+      for(int i = 0 ; i < num_available_ports ; i++)
+      {
+        const QString name = QString::fromUtf8(available_port_names[i]);
+
+        if (MIDI_OS_is_own_port_name(available_port_names[i]))
+          continue;
+
+        if (port_names.contains(name) == false && MIDI_has_editor_input_port(name.toUtf8().constData()) == false)
+          mcu_port_combo->addItem(name, name);
+      }
+
+      mcu_port_combo->setCurrentIndex(selected_index);
+    }
+
+    if (mcu_enable_editor != NULL)
+    {
+      mcu_enable_editor->setChecked(MCU_editor_enabled());
+      mcu_enable_mixer->setChecked(MCU_mixer_enabled());
+      mcu_enable_sequencer->setChecked(MCU_sequencer_enabled());
+    }
+
     if (mcu_jog_beat != NULL)
     {
       const bool move_by_bars = MCU_jog_moves_by_bars();
@@ -2643,6 +2796,9 @@ bool MIDI_assign_editor_input_port_interactive(const char *old_name, bool progra
 
   for(int i = 0 ; i < num_ports ; i++){
     if (MIDI_has_editor_input_port(portnames[i]))
+      continue;
+
+    if (MIDI_OS_is_own_port_name(portnames[i]))
       continue;
 
     items.push_back(QString::fromUtf8(portnames[i]));

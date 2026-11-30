@@ -254,6 +254,17 @@ const symbol_t *MIDI_OS_get_port_name(const char *name_c){
   return get_symbol(name.toUTF8());
 }
 
+bool MIDI_OS_is_own_port_name(const char *name){
+#if defined(FOR_LINUX)
+  // The name of Radium's ALSA client is "Radium", so ALSA presents the
+  // virtual ports Radium creates itself as "Radium: <port name>".
+  return !strncmp(name, "Radium: ", 8);
+#else
+  (void)name;
+  return false;
+#endif
+}
+
 // Also matches JUCE names whose stored representation has had a
 // "Radium: " prefix removed by MIDI_OS_get_port_name.
 static int find_device_id(const juce::StringArray &devices, const juce::String &name){

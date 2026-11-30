@@ -316,15 +316,25 @@
                             (lambda (on/off automation)
                               (<gui> :update gui)))))
   
+(define *mixer-strip-number-cache* #f)
+(define *mixer-strip-number-cache-time* -1)
+
+(define (get-mixer-strip-number-cache)
+  (define now (time))
+  (when (or (not *mixer-strip-number-cache*)
+            (> (- now *mixer-strip-number-cache-time*) 0.5))
+    (define cache (make-hash-table 100 equal?))
+    (let loop ((instruments (get-mixer-instruments-in-visual-order))
+               (number 1))
+      (when (not (null? instruments))
+        (set! (cache (car instruments)) number)
+        (loop (cdr instruments) (1+ number))))
+    (set! *mixer-strip-number-cache* cache)
+    (set! *mixer-strip-number-cache-time* now))
+  *mixer-strip-number-cache*)
+
 (define (get-mixer-strip-number instrument-id)
-  (let loop ((instruments (get-mixer-instruments-in-visual-order))
-             (number 1))
-    (cond ((null? instruments)
-           #f)
-          ((equal? (car instruments) instrument-id)
-           number)
-          (else
-           (loop (cdr instruments) (1+ number))))))
+  ((get-mixer-strip-number-cache) instrument-id))
 
 (define (get-mixer-strip-number-or-0 instrument-id)
   (or (get-mixer-strip-number instrument-id)

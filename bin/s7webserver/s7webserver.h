@@ -37,6 +37,7 @@
 #include "qhttpserverfwd.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QScopedPointer>
 
 
@@ -71,7 +72,21 @@ private:
   QScopedPointer<QHttpRequest> request;
   
 public:
-  QHttpResponse *response;
+  // The client can disconnect (and thereby delete the response) while reply()
+  // is blocked in a nested event loop, for instance when the scheme
+  // expression opens a modal dialog. A QPointer turns NULL in that case.
+  QPointer<QHttpResponse> response;
+
+private:
+  // Deletion of the responder must be postponed until reply() has returned,
+  // since the client may disconnect while reply() is evaluating the scheme
+  // expression. See on_response_done().
+  bool is_replying = false;
+  bool has_replied = false;
+  bool response_has_finished = false;
+
+  void reply2(void);
+  void send_response(const QByteArray &data);
 
 signals:
   void done();
@@ -79,6 +94,7 @@ signals:
 private slots:
   void accumulate(const QByteArray &data);
   void reply();
+  void on_response_done();
 };
 
 #endif // COMPILING_S7WEBSERVER

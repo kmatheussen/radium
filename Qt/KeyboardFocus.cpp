@@ -18,6 +18,24 @@
 #include "KeyboardFocusFrame.hpp"
 
 
+namespace{
+
+// Returns true while the user is dragging something, i.e. while a mouse button
+// is held down. The keyboard focus must not follow the mouse pointer during a
+// drag: several mouse handlers (e.g. the node and slider handlers) move the
+// pointer programmatically, often with a hidden pointer, to avoid the screen
+// edges. The pointer can then end up inside another area (typically the
+// sequencer) while the widget that started the drag should keep the keyboard
+// focus until the button is released.
+static bool mouse_button_is_pressed(void)
+{
+	return QGuiApplication::mouseButtons() != Qt::NoButton
+		|| MOUSE_CYCLE_is_inside_cycle();
+}
+
+}
+
+
 namespace radium
 {
 
@@ -70,6 +88,11 @@ void KeyboardFocusFrame::set_focus(bool has_focus)
 void KeyboardFocusFrame::enterEvent(QEnterEvent * event)
 {
 	//printf("kf::Enter. Right type? %d\n", _type==KeyboardFocusFrameType::EDITOR);
+
+	// Don't steal the keyboard focus while the user is dragging. The widget
+	// that started the drag owns the focus until the mouse button is released.
+	if (mouse_button_is_pressed())
+		return;
 	
     FOCUSFRAMES_set_focus(_type, true);
 
@@ -135,6 +158,12 @@ namespace{
 // been resized or switched to full screen.
 void FOCUSFRAMES_update_from_mouse_pos(void)
 {
+  // During a drag, the pointer can be moved programmatically (and hidden), so
+  // the widget under it is not necessarily the widget that should have the
+  // keyboard focus. Focus is set by the widget handling the drag instead.
+  if (mouse_button_is_pressed())
+    return;
+
   QWidget *widget = QApplication::widgetAt(QCursor::pos());
   if (widget != NULL)
     g_obj.handle_mouse_widget(widget);

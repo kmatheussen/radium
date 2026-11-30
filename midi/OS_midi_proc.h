@@ -31,6 +31,11 @@ namespace radium{
 
 const symbol_t *MIDI_OS_get_port_name(const char *name_c);
 
+// Returns true if the port is one of Radium's own ports, i.e. a virtual port
+// created by Radium itself, and not a port belonging to another application or
+// a hardware device.
+extern bool MIDI_OS_is_own_port_name(const char *name);
+
 extern const char **MIDI_OS_getOutputPortNames(int *retsize); // returns all ports that's possible to connect to (whether we are connected or not)
 extern const char **MIDI_OS_getInputPortNames(int *retsize); // returns all ports that's possible to connect to (whether we are connected or not)
 

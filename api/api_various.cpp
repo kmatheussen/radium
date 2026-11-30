@@ -4306,6 +4306,20 @@ void API_has_grabbed_midi_keybinding(const char *port_name, int note)
 	MIDI_set_keybinding_grab_active(false);
 }
 
+bool API_has_midi_keybinding(const char *port_name, int note)
+{
+	if (!THREADING_is_main_thread())
+		return false;
+
+	if (note < 0 || note > 127)
+		return false;
+
+	const QString keys = get_midi_keybinding_keys(port_name, note);
+	const char *command = getKeybindingFromKeys(keys.toUtf8().constData());
+
+	return command != NULL && command[0] != '\0';
+}
+
 bool API_handle_midi_keybinding(const char *port_name, int note)
 {
 	if (!THREADING_is_main_thread())

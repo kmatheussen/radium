@@ -116,6 +116,11 @@ void MIDI_set_keybinding_grab_active(bool active)
 	ATOMIC_SET(g_midi_keybinding_grab_active, active);
 }
 
+bool MIDI_keybinding_grab_active(void)
+{
+	return ATOMIC_GET(g_midi_keybinding_grab_active);
+}
+
 static void clear_grabbed_note(void)
 {
 	ATOMIC_SET(g_grabbed_note, -1);

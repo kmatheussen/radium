@@ -621,6 +621,21 @@ void MIDI_add_editor_input_port(const char *name)
 	}
 }
 
+bool MIDI_add_editor_input_port_with_flags(const char *name, bool is_keyboard, bool is_mcu)
+{
+	if (MIDI_has_editor_input_port(name))
+	{
+		MIDI_set_editor_input_port_is_mcu(name, is_mcu);
+		return true;
+	}
+
+	if (add_editor_input_port(name, is_keyboard, is_mcu) == false)
+		return false;
+
+	update_editor_ports_config_settings();
+	return true;
+}
+
 void MIDI_remove_editor_input_port(const char *name){
   int pos = find_editor_input_port_pos(name);
 

@@ -444,6 +444,14 @@ static const char *MIDIrequestPortName2(struct Tracker_Windows *window, ReqType 
   for(i=0;i<num_ports;i++){
     if (filter_out_existing_editor_input_ports && MIDI_has_editor_input_port(portnames[i]))
       continue;
+
+    // Radium's own ports are not input ports. Selecting one would feed
+    // Radium's own MIDI output back into Radium, and since
+    // MIDI_OS_get_port_name() strips the "Radium: " prefix, the saved port
+    // name would collide with a real port of that name.
+    if (is_input && MIDI_OS_is_own_port_name(portnames[i]))
+      continue;
+
     VECTOR_push_back(&v,portnames[i]);
   }
 

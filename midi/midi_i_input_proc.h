@@ -42,6 +42,7 @@ extern LANGSPEC struct Patch *MIDI_GetThroughPatch(void);
 extern LANGSPEC void MIDI_HandleInputMessage(void);
 
 extern LANGSPEC void MIDI_set_keybinding_grab_active(bool active);
+extern LANGSPEC bool MIDI_keybinding_grab_active(void);
 
 extern LANGSPEC void MIDI_input_init(void);
 

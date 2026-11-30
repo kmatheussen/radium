@@ -112,8 +112,32 @@ S7WebServerResponder::S7WebServerResponder(S7WebServer *s7webserver, QHttpReques
   response->writeHead(200);
   
   connect(request, SIGNAL(data(const QByteArray&)), this, SLOT(accumulate(const QByteArray&)));
-  connect(request, SIGNAL(end()), this, SLOT(reply()));
-  connect(response, SIGNAL(done()), this, SLOT(deleteLater()));
+
+  // Use a queued connection for reply(). It evaluates scheme code, which may
+  // open a modal dialog and thereby run a nested event loop. If the client
+  // disconnects while such a dialog is open, Qt deletes the QHttpConnection in
+  // that nested loop, freeing the http_parser that is still on the stack in
+  // QHttpConnection::parseRequest(). Running reply() from the event loop
+  // instead of from inside parseRequest() avoids that.
+  connect(request, SIGNAL(end()), this, SLOT(reply()), Qt::QueuedConnection);
+  connect(response, SIGNAL(done()), this, SLOT(on_response_done()));
+}
+
+void S7WebServerResponder::on_response_done()
+{
+  response_has_finished = true;
+
+  // If the response finishes before the request has been fully received, reply()
+  // will be called once the request ends. Don't delete ourselves while that is
+  // still pending, and never delete ourselves from within reply().
+  if (has_replied && !is_replying)
+    deleteLater();
+}
+
+void S7WebServerResponder::send_response(const QByteArray &data)
+{
+  if (response != NULL)
+    response->end(data);
 }
 
 
@@ -133,10 +157,14 @@ static void my_print(s7_scheme *sc, unsigned char c, s7_pointer port)
   if (current_responder==NULL || current_responder->s7webserver->verbose)
     putchar(c);
 
-  if (current_responder != NULL) {
-    current_responder->response->write(QByteArray().append(c));
-    current_responder->response->flush();
-    current_responder->response->waitForBytesWritten();
+  if (current_responder != NULL && current_responder->response != NULL) {
+    QPointer<QHttpResponse> response = current_responder->response;
+
+    response->write(QByteArray().append(c));
+    if (response != NULL)
+      response->flush();
+    if (response != NULL)
+      response->waitForBytesWritten();
   }
 }
 
@@ -152,17 +180,33 @@ static void set_s7webserver_current_responder(s7_scheme *sc, S7WebServerResponde
 
 void S7WebServerResponder::reply()
 {
+  if (has_replied)
+    return;
+
+  has_replied = true;
+  is_replying = true;
+
+  reply2();
+
+  is_replying = false;
+
+  if (response_has_finished || response == NULL)
+    deleteLater();
+}
+
+void S7WebServerResponder::reply2()
+{
   if (s7webserver->very_verbose)
     printf("Code so far: -%s-\n",s7webserver->input_code_so_far.c_str());
 
   if (!is_balanced(s7webserver->input_code_so_far)) {
-    response->end(QByteArray("")); //-unbalanced, waiting for more input-"));
+    send_response(QByteArray("")); //-unbalanced, waiting for more input-"));
     s7webserver->input_code_so_far += "\n";
     return;
   }
 
   if(is_white(s7webserver->input_code_so_far)) {
-    response->end(QByteArray(""));
+    send_response(QByteArray(""));
     s7webserver->input_code_so_far = "";
     return;
   }
@@ -212,7 +256,7 @@ void S7WebServerResponder::reply()
             }
           }
           
-          response->end(array);
+          send_response(array);
         }
       }
     }
