@@ -125,6 +125,7 @@ build_faust() {
 	patch -p0 < ../faust_fix_apply_memo.patch
 	patch -p0 < ../faust_fix_svg_folding.patch
 	patch -p0 < ../faust_fix_fft_route.patch
+	patch -p0 < ../faust_fix_formant_eval.patch
 	
 	### this line is needed to build on artix
 	#export LIBNCURSES_PATH=$(shell find /usr -name libncursesw_g.a)

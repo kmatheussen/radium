@@ -30,7 +30,9 @@ class TextureAtlasBackend
 		
 		int _char_width = 0;
 		int _char_height = 0;
+		int _baseline = 0;
 		int _logical_char_width = 0;
+		int _logical_char_height = 0;
 		
 		QMap<char, UVs> _char_uvs;
 	} _d, _next_d;
@@ -84,9 +86,8 @@ public:
 
 		const D &d = _d; //_next_d._image.isNull() ? _d : _next_d;
 
-		const double scale_ratio = g_opengl_scale_ratio;
 		const float char_width_logical = d._logical_char_width;
-		const float char_height_logical = d._char_height / scale_ratio;
+		const float char_height_logical = d._logical_char_height;
 
         for (int i = 0; i < text.length(); i++)
 		{
@@ -106,7 +107,7 @@ public:
 			const UVs& uvs = it.value();
 
             float x = floor(startX + i * char_width_logical) + 1;
-            float y = floor(startY) + 1;
+            float y = floor(startY);
 			
             vertices->MAIN_addTexture(x, y,
 									  x + char_width_logical, y + char_height_logical,
@@ -176,7 +177,7 @@ public:
 		R_ASSERT_NON_RELEASE(THREADING_is_qrhi_thread());
 
     	radium::ScopedReadLock lock(_newImageLock);
-    	return _d._char_height / g_opengl_scale_ratio;
+    	return _d._logical_char_height;
     }
     
 private:
@@ -191,11 +192,14 @@ private:
         d._num_columns = static_cast<int>(std::ceil(std::sqrt(charCount)));
         d._num_rows = (charCount + d._num_columns - 1) / d._num_columns;
 
+		int logical_ascent = 0;
 		{
 			QFont logical_font(orgfont);
 			logical_font.setHintingPreference(QFont::PreferFullHinting);
 			QFontMetrics logical_metrics(logical_font);
 			d._logical_char_width = logical_metrics.horizontalAdvance("#");
+			d._logical_char_height = logical_metrics.height();
+			logical_ascent = logical_metrics.ascent();
 		}
 
 #if 0
@@ -219,6 +223,28 @@ private:
 		int real_width = metrics.horizontalAdvance("#"); //(void)real_width;
 		d._char_height = metrics.height();
 		d._char_width = real_width; //char_height;
+
+		// Map the logical baseline into the scaled atlas cell. The baseline in
+		// the atlas font is rounded independently, which can shift text by a
+		// pixel on HiDPI systems when the cell is scaled back down.
+		if (d._logical_char_height > 0)
+			d._baseline = qRound((double)logical_ascent * d._char_height / d._logical_char_height);
+		else
+			d._baseline = metrics.ascent();
+
+#if !defined(RELEASE)
+		printf("TEXT ATLAS METRICS: family=\"%s\", point_size=%g, pixel_size=%d, scale=%g, logical_ascent=%d, logical_height=%d, atlas_ascent=%d, atlas_descent=%d, atlas_height=%d, atlas_baseline=%d\n",
+		       orgfont.family().toUtf8().constData(),
+		       orgfont.pointSizeF(),
+		       orgfont.pixelSize(),
+		       scale_ratio,
+		       logical_ascent,
+		       d._logical_char_height,
+		       metrics.ascent(),
+		       metrics.descent(),
+		       metrics.height(),
+		       d._baseline);
+#endif
 
         int atlasWidth = d._num_columns * d._char_width;
         int atlasHeight = d._num_rows * d._char_height;
@@ -252,7 +278,14 @@ private:
             int y = row * d._char_height;
             
             QRect rect(x, y, d._char_width, d._char_height);
-            painter.drawText(rect, Qt::AlignBottom, QString(g_supportedChars[i]));
+
+            // Draw with an explicit baseline instead of using Qt's rectangle
+            // alignment. Qt's AlignBottom calculation differs between font
+            // backends, which made text on macOS appear too low.
+            painter.save();
+            painter.setClipRect(rect);
+            painter.drawText(QPoint(x, y + d._baseline), QString(g_supportedChars[i]));
+            painter.restore();
             
             float u0 = (float)(x + 0.5f) / atlasWidth;
             float v0 = (float)(y + 0.5f) / atlasHeight;

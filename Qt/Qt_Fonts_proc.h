@@ -23,3 +23,5 @@ QString GFX_getFittingText(const QFont &font, const QString &text, const int fla
 #endif
 
 void setFontValues(struct Tracker_Windows *tvisual);
+
+void GFX_logFontEngine(void);
