@@ -2015,6 +2015,41 @@ void GL_set_new_painting_data(r::PaintingData *painting_data, GE_Rgb new_backgro
 		});
 }
 
+// Called from the RHI thread when creating a vertex buffer failed (out of
+// memory, lost device, ...). When that happens, create() fails for every buffer
+// on every frame, so only report the first occurrence: showing a message per
+// failure would flood the user with dialogs. Also note that GFX_Message can not
+// be called from the RHI thread; it would spawn a separate error-message process
+// and block the render thread until the user clicks OK.
+void GL_report_vertex_buffer_failure(int num_bytes)
+{
+	static DEFINE_ATOMIC(bool, has_reported) = false;
+
+	if (ATOMIC_SET_RETURN_OLD(has_reported, true))
+		return;
+
+	const QRhiDriverInfo driver_info = g_rhi==NULL ? QRhiDriverInfo() : g_rhi->driverInfo();
+
+	fprintf(stderr,
+	        "Failed to create a vertex buffer of %d bytes. Backend: \"%s\". Device: \"%s\". Device lost: %s.\n",
+	        num_bytes,
+	        g_rhi==NULL ? "(unknown)" : g_rhi->backendName(),
+	        driver_info.deviceName.constData(),
+	        (g_rhi!=NULL && g_rhi->isDeviceLost()) ? "true" : "false");
+	fflush(stderr);
+
+	THREADING_run_on_main_thread_async([](void)
+		{
+			GFX_Message_async("Could not create a graphics buffer. The GPU is out of memory, or the graphics device has been lost.\n"
+			                  "\n"
+			                  "The editor may not be able to show anything until Radium is restarted. "
+			                  "If this happens again, you could also try another GPU backend "
+			                  "(start Radium with the \"--set-gpu-backend\" option).",
+			                  {"OK"},
+			                  [](const std::string &) {});
+		});
+}
+
 
 double GL_get_vblank(void){
     return ATOMIC_DOUBLE_GET(g_vblank);
@@ -2325,6 +2360,16 @@ void GL_stop_widget(QWidget *widget)
 		g_vulkan_inst = nullptr;
 	}
 #endif
+}
+
+// Render a single frame with the currently committed painting data and wait
+// until it has been presented. Used when shutting down to make sure the
+// "Program is shutting down" message reaches the screen before rendering is
+// stopped further down in the shutdown process.
+void GL_render_once_and_wait(void)
+{
+	if (g_window != nullptr)
+		g_window->QRHI_render_once_and_wait();
 }
 
 QWindow *GL_get_editor_qwindow(void)

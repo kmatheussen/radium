@@ -56,6 +56,7 @@ public:
     QString graphicsApiName() const;
     void QRHI_releaseSwapChain();
     void QRHI_stop_rendering(void);
+    void QRHI_render_once_and_wait(void);
 
 	virtual ~RhiWindow()
 	{
