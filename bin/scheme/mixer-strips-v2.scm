@@ -5,10 +5,11 @@
 
 
 ;; This file contains an area.scm-based version of the mixer strip path.
-;; The old Qt-layout based path in mixer-strips.scm is left untouched.
+;; It is used both by the seqtrack headers and by the mixer strips.
 ;;
-;; The widget created by get-mixer-strip-path-v2 is a vertical list area
+;; The area created by get-mixer-strip-path-v2 is a vertical list area
 ;; containing one slider area per send/plugin/sink in the path.
+;; create-mixer-strip-path-v2-gui wraps it in a Qt widget for Qt layouts.
 
 
 ;; Tokens used to distinguish the different send sliders that share the same
@@ -281,6 +282,28 @@
   (add-statusbar-text-handler
    (lambda ()
      (get-slider-text (get-scaled-value))))
+
+  ;; Called by create-mixer-strip-path-v2-gui (and by anything else that puts
+  ;; the path inside a Qt widget) when the widget receives a double click.
+  ;; Opening the instrument GUI here matches what the old Qt-based mixer strip
+  ;; path did. The on/off circle has already been toggled by the first click's
+  ;; press-func, so don't toggle it again.
+  ;;
+  ;; show-instrument-gui shows an error message if the instrument has been
+  ;; deleted, so check first. (Cannot use add-safe-double-click-callback for
+  ;; this: it disables the callback for good if any instrument has been
+  ;; deleted since the widget was created.)
+  (add-method! :handle-double-click
+               (lambda (button x* y*)
+                 (when (and (= button *left-button*)
+                            (or (not instrument-id)
+                                (<ra> :instrument-is-open instrument-id)))
+                   (if (in-enabled-box? x* y*)
+                       #t
+                       (<ra> :show-instrument-gui
+                             instrument-id
+                             gui
+                             (<ra> :show-instrument-widget-when-double-clicking-sound-object))))))
 
   ;; Add the value/automation monitor. add-monitor-func is defined by the
   ;; plugin/send/sink constructor. It returns an optional cleanup function.
@@ -671,32 +694,53 @@
       (caddr (last entries))))
 
 
-;; Always paint the path background with the default sequencer color, also
-;; when the surrounding seqtrack is selected and has an instrument tint.
+;; Paints the path background. The default color is the default sequencer
+;; color, so the path is not affected by the instrument tint of a selected
+;; seqtrack. The mixer strips pass their own background color instead.
 (def-area-subclass (<mixer-strip-path-v2-background> :gui :x1 :y1 :x2 :y2
                                                      :instrument-id
-                                                     :path-area)
+                                                     :path-area
+                                                     :state-key
+                                                     :background-color "high_background")
 
   (define-override (paint)
-    (<gui> :filled-box gui "high_background" x1 y1 x2 y2))
+    (<gui> :filled-box gui background-color x1 y1 x2 y2))
 
+  ;; The area is recreated when the enclosing Qt widget is resized (see
+  ;; make-qtarea), so remember the scroll position under a key that is unique
+  ;; for this path. The key must not be the instrument id, since the same
+  ;; instrument can have a path both in a seqtrack header and in a mixer strip.
   (define-override (about-to-be-removed-callback)
     (define state (path-area :get-state))
     (when (and state
                (state :slider-pos))
-      (set! (*mixer-strip-path-v2-saved-states* instrument-id) state))))
+      (set! (*mixer-strip-path-v2-saved-states* state-key) state))))
 
 
 ;; Public function. Returns an area containing the path.
+;;
+;; If expand-entries? is true, the entries are stretched to fill the available
+;; height when there is room for all of them. That is what the seqtrack headers
+;; want. The mixer strips pass #f to keep one row per entry, like the old
+;; Qt-based mixer strip path did.
+;;
+;; state-key identifies the path when remembering the scroll position. Defaults
+;; to the instrument id.
 (delafina (get-mixer-strip-path-v2 :gui
                                    :x1 :y1 :x2 :y2
                                    :instrument-id
                                    :first-instrument-id #f
                                    :strips-config #f
-                                   :entry-height #f)
+                                   :entry-height #f
+                                   :expand-entries? #t
+                                   :state-key #f
+                                   :background-color "high_background")
 
   (when (not first-instrument-id)
     (set! first-instrument-id instrument-id))
+
+  (when (not state-key)
+    (set! state-key instrument-id))
 
   (define entries (get-mixer-strip-path-v2-entries instrument-id))
   (define num-entries (length entries))
@@ -710,7 +754,8 @@
   ;; If there is room for all entries, distribute the available height between
   ;; them, so the path fills the whole header. Otherwise keep the minimum entry
   ;; height and let vertical-list-area2 scroll.
-  (define can-expand-path (and (> num-entries 0)
+  (define can-expand-path (and expand-entries?
+                               (> num-entries 0)
                                (>= available-height min-total-height)))
   (define expanded-entry-height
     (if can-expand-path
@@ -776,7 +821,7 @@
            :create-sub-area create-entry-area
            :background-color #f))
 
-  (define saved-state (*mixer-strip-path-v2-saved-states* instrument-id))
+  (define saved-state (*mixer-strip-path-v2-saved-states* state-key))
   (when (and saved-state
              (saved-state :slider-pos))
     (path-area :apply-state! saved-state))
@@ -784,8 +829,110 @@
   (define background-area
     (<new> :mixer-strip-path-v2-background gui x1 y1 x2 y2
            :instrument-id instrument-id
-           :path-area path-area))
+           :path-area path-area
+           :state-key state-key
+           :background-color background-color))
 
   (background-area :add-sub-area-plain! path-area)
 
   background-area)
+
+
+;; Returns the slider area at (x, y), or #f if there is none. Used to route
+;; double clicks from the Qt widget to the slider under the mouse.
+(define (find-mixer-strip-path-v2-slider-at area x y)
+  (let loop ((areas (area :get-sub-areas)))
+    (if (null? areas)
+        #f
+        (let ((sub-area (car areas)))
+          (if (sub-area :inside? x y)
+              (or (find-mixer-strip-path-v2-slider-at sub-area x y)
+                  (if (eq? (sub-area :class-name) '<mixer-strip-path-v2-slider>)
+                      sub-area
+                      (loop (cdr areas))))
+              (loop (cdr areas)))))))
+
+
+;; Returns a Qt widget containing the path, for use in Qt layouts such as the
+;; mixer strips. The widget recreates the path area when it is resized.
+;;
+;; delete-func and popup-func are called when the delete mouse button or the
+;; right mouse button is pressed on the path background (i.e. not on one of the
+;; sliders). They are optional.
+(delafina (create-mixer-strip-path-v2-gui :instrument-id
+                                          :first-instrument-id #f
+                                          :strips-config #f
+                                          :state-key #f
+                                          :width 100
+                                          :height 100
+                                          :expand-entries? #f
+                                          :background-color "high_background"
+                                          :delete-func #f
+                                          :popup-func #f)
+  (define current-area #f)
+
+  (define (create-area gui width height)
+    (define area (get-mixer-strip-path-v2 gui 0 0 width height
+                                          :instrument-id instrument-id
+                                          :first-instrument-id first-instrument-id
+                                          :strips-config strips-config
+                                          :state-key state-key
+                                          :expand-entries? expand-entries?
+                                          :background-color background-color))
+
+    ;; The old Qt-based path set the current instrument to the strip's
+    ;; instrument whenever the mouse was over the path, also when it was over
+    ;; one of the path sliders. The mixer strip itself then draws the white
+    ;; border around the strip; the individual path sliders only get a white
+    ;; border when their instrument is the current-under-the-mouse instrument
+    ;; (for instance a send slider when the receiving instrument is hovered).
+    (define (set-current-instrument)
+      (set-curr-instrument-in-mouse-callback instrument-id gui))
+
+    (area :add-raw-mouse-cycle!
+          :enter-func (lambda (button x* y*)
+                        (set-current-instrument)
+                        #t)
+          :move-func (lambda (button x* y*)
+                       (set-current-instrument)
+                       #t)
+          :leave-func (lambda (button x* y*)
+                        #f))
+
+    ;; Mouse cycles are only used when no sub area (a slider or the scrollbar)
+    ;; handles the press, which is what the old path background did.
+    (when (or delete-func popup-func)
+      (area :add-mouse-cycle!
+            :press-func (lambda (button x* y*)
+                          (set-current-instrument)
+                          (cond ((and delete-func (delete-button? button))
+                                 (delete-func)
+                                 'eat-mouse-cycle)
+                                ((and popup-func (= button *right-button*))
+                                 (popup-func)
+                                 'eat-mouse-cycle)
+                                (else
+                                 #f)))))
+
+    (set! current-area area)
+    area)
+
+  (define qtarea (make-qtarea :width width
+                              :height height
+                              :sub-area-creation-callback
+                              (lambda (gui width height state)
+                                (create-area gui width height))))
+  (define gui (qtarea :get-gui))
+
+  (<gui> :set-size-policy gui #t #t)
+
+  (<gui> :add-double-click-callback
+         gui
+         (lambda (button x y)
+           (when (and (= button *left-button*)
+                      current-area)
+             (define slider (find-mixer-strip-path-v2-slider-at current-area x y))
+             (when slider
+               (slider :handle-double-click button x y)))))
+
+  gui)

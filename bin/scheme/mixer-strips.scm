@@ -2,6 +2,9 @@
 
 (my-require 'gui.scm)
 
+;; Defined in mixer-strips-v2.scm, which is loaded after this file.
+(<declare-variable> create-mixer-strip-path-v2-gui)
+
 
 ;; TOPIC: Should the pan slider work for the last instrument in the path?
 ;; In case, we need to copy pan values when deleting / removing plulgins.
@@ -1054,6 +1057,13 @@
                          #f ;; effect-name
                          gui))
 
+;; TODO: This is the old Qt-widget based mixer strip path. It is no longer
+;; used, neither by the mixer strips (see create-mixer-strip-wide) nor by the
+;; seqtrack headers, which both use the area.scm based path in
+;; mixer-strips-v2.scm. Remove it (strip-slider, create-mixer-strip-plugin,
+;; get-mixer-strip-send-horiz, create-mixer-strip-sink-plugin,
+;; create-mixer-strip-send, create-mixer-strip-audio-connection-send and
+;; create-mixer-strip-path) once the area based version has proven itself.
 (define (strip-slider first-instrument-id
                       parent-instrument-id
                       instrument-id
@@ -2730,50 +2740,34 @@
     (set-fixed-height name name-height)
     (<gui> :add gui name))
 
-  (define mixer-strip-path-gui (<gui> :vertical-scroll #f))
-  ;;(<gui> :set-layout-spacing mixer-strip-path-gui 5 5 5 5 5)
-  (<gui> :set-layout-spacing mixer-strip-path-gui 1 0 0 2 0)
-  (<gui> :set-style-sheet mixer-strip-path-gui
-         (<-> "QScrollArea {"
-              "  background: " system-background-color ";"
-              "  border: 1px solid rgba(10, 10, 10, 50);"
-              "  border-radius:3px;"
-              "}"))
- 
-
   (define hepp (<gui> :horizontal-layout))
   (<gui> :set-layout-spacing hepp 0 1 1 1 1)
 
   ;;(<gui> :add-layout-space hepp 2 2 #f #f)
-  (<gui> :add hepp mixer-strip-path-gui)
+
+  ;; The path is drawn with the same area.scm-based implementation as the path
+  ;; in the seqtrack headers. Entries are not stretched to fill the height,
+  ;; since a mixer strip is usually much taller than the path needs.
+  (define path-gui #f)
+  (set! path-gui
+        (create-mixer-strip-path-v2-gui
+         :instrument-id instrument-id
+         :strips-config strips-config
+         :state-key (list 'mixer-strip instrument-id)
+         :width (get-min-mixer-strip-width instrument-id)
+         :height (get-fontheight)
+         :background-color system-background-color
+         :delete-func (lambda ()
+                        (<ra> :delete-instrument instrument-id))
+         :popup-func (lambda ()
+                       (create-default-mixer-path-popup instrument-id strips-config path-gui))))
+
+  (<gui> :add hepp path-gui 1)
   ;;(<gui> :add-layout-space hepp 2 2 #f #f)
 
   (<gui> :add gui hepp 1)
 
-  ;(set-fixed-width mixer-strip-path-gui (- (<gui> :width gui) 26))
-
-  '(add-safe-paint-callback gui
-         (lambda (width height)
-           (set-fixed-width mixer-strip-path-gui (- width 26))))
-
-  
-  (add-safe-mouse-callback mixer-strip-path-gui (lambda (button state x y)
-                                                  (set-curr-instrument-in-mouse-callback instrument-id mixer-strip-path-gui)
-                                                  (cond ((and (delete-button? button)
-                                                              (= state *is-pressing*))
-                                                         (<ra> :delete-instrument instrument-id)
-                                                         #t)
-                                                        ((and (= button *right-button*)
-                                                              (= state *is-pressing*))
-                                                         (create-default-mixer-path-popup instrument-id strips-config mixer-strip-path-gui)
-                                                         #t)
-                                                        (else
-                                                         #f))))
-
-  ;; create path gui
-  (define last-instrument-id-in-path (create-mixer-strip-path mixer-strip-path-gui instrument-id instrument-id strips-config))
-  
-  (define meter-instrument-id last-instrument-id-in-path)
+  (define meter-instrument-id (find-meter-instrument-id instrument-id))
 
   (if (or #t pan-enabled) ;; Always #t. Couldn't figure out the math to adjust stretch values for path and volume so that all mute/solo buttons buttons align.
       (<gui> :add gui (create-mixer-strip-pan instrument-id strips-config system-background-color background-color pan-height)))
