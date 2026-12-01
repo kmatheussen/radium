@@ -48,7 +48,6 @@ class RhiWindow : public QWindow
 	// minimised/hidden, or the display is asleep). Rendering in that state makes
 	// macOS leak one window-sized IOSurface per frame, so the render loop pauses.
 	std::atomic<bool> _window_is_on_screen{true};
-	bool _watching_window_visibility = false;
 	int _num_visibility_waits = 0;
 	
 public:
@@ -56,6 +55,7 @@ public:
     QString graphicsApiName() const;
     void QRHI_releaseSwapChain();
     void QRHI_stop_rendering(void);
+    void QRHI_render_once_and_wait(void);
 
 	virtual ~RhiWindow()
 	{

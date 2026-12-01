@@ -14,6 +14,10 @@ class QRhiCommandBuffer;
 
 extern QRhi *g_rhi;
 
+// Implemented in Widget.cpp. Called from the RHI thread when creating a vertex
+// buffer failed. Reports the problem (at most once) and returns.
+extern void GL_report_vertex_buffer_failure(int num_bytes);
+
 
 namespace r
 {
@@ -221,6 +225,8 @@ struct Vertices
 	
 	QRhiBuffer *_vbuf = nullptr;
 
+	bool _vbuf_is_created = false; // True when _vbuf has a native resource. If create() failed, the buffer must not be used for uploads or drawing.
+
 	int _curr_num_qhri_vertices = -1;
 	
 	vertices::Buffers _buffers;
@@ -258,11 +264,24 @@ struct Vertices
 			_vbuf = g_rhi->newBuffer(QRhiBuffer::Dynamic,
 									 QRhiBuffer::VertexBuffer,
 									 size);
+
+			// Note: Calling create() on a buffer that is already created destroys and
+			// recreates the native resource (see the QRhiBuffer::create documentation),
+			// so only do it when the buffer has to be (re)allocated.
+			_vbuf_is_created = _vbuf != NULL && _vbuf->create();
 		}
 				
-		if (!_vbuf || !_vbuf->create())
+		if (!_vbuf_is_created)
 		{
-			GFX_Message(NULL, "Failed to create vertex buffer");
+			// Never upload to, or draw from, a buffer that has no native resource.
+			// On D3D11 this crashes in Qt's deferred buffer update, which memcpy's
+			// into a CPU-side buffer that only exists if create() succeeded. Not
+			// retrying here; when create() fails (out of memory, lost device, ...)
+			// it fails for every buffer on every frame.
+			_curr_num_qhri_vertices = 0;
+			GL_report_vertex_buffer_failure(num_bytes);
+			_buffers.QRHI_release_qrhi_buffer();
+			return;
 		}
 
 		update_batch->updateDynamicBuffer(_vbuf,
@@ -282,7 +301,7 @@ struct Vertices
 	{
 		R_ASSERT_NON_RELEASE(THREADING_is_qrhi_thread());
 
-		if (_vbuf && _curr_num_qhri_vertices>0)
+		if (_vbuf_is_created && _curr_num_qhri_vertices>0)
 		{
 			const QRhiCommandBuffer::VertexInput vbufBinding(_vbuf, 0);
 			command_buffer->setVertexInput(0, 1, &vbufBinding);
@@ -294,7 +313,7 @@ struct Vertices
 	{
 		R_ASSERT_NON_RELEASE(THREADING_is_qrhi_thread());
 
-		return _vbuf && _curr_num_qhri_vertices > 0;
+		return _vbuf_is_created && _curr_num_qhri_vertices > 0;
 	}
 
 	void MAIN_call_me_when_starting_to_generate_vertices(void)

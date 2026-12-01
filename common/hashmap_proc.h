@@ -79,7 +79,7 @@ extern LANGSPEC enum DynType HASH_get_type_at(const hash_t *hash, const char *ra
 extern LANGSPEC enum DynType HASH_get_type(const hash_t *hash, const char *raw_key);
 
 extern LANGSPEC dyn_t HASH_get_dyn(const hash_t *hash, const char *key);
-extern LANGSPEC const wchar_t *HASH_get_string(const hash_t *hash, const char *key);
+extern LANGSPEC const wchar_t *HASH_get_string(const hash_t *hash, const char *key) RADIUM_NO_SANITIZE_FUNCTION;
 extern LANGSPEC const char *HASH_get_chars(const hash_t *hash, const char *key);
 extern LANGSPEC int64_t HASH_get_int(const hash_t *hash, const char *key);
 extern LANGSPEC instrument_t HASH_get_instrument(const hash_t *hash, const char *key);

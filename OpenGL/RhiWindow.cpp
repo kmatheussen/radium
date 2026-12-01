@@ -475,6 +475,23 @@ void radium::RhiWindow::QRHI_stop_rendering(void)
 	MAIN_put_event_sync([](){});
 }
 
+// Render one frame and wait until it has been presented, instead of hoping that
+// the render thread gets around to it eventually. The event is queued after any
+// pending painting-data commit from GL_create(), so the frame shows the latest
+// data. Used when shutting down to make sure the "Program is shutting down"
+// message reaches the screen before rendering is stopped.
+void radium::RhiWindow::QRHI_render_once_and_wait(void)
+{
+	R_ASSERT_NON_RELEASE(THREADING_is_main_thread());
+
+#if THREADED_GFX
+	MAIN_put_event_sync([this]()
+		{
+			QRHI_render_in_autorelease_pool();
+		});
+#endif
+}
+
 void radium::RhiWindow::QRHI_set_thread_priority(bool high)
 {
 	if (g_thread != NULL)
