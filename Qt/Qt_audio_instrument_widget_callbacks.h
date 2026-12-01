@@ -1362,11 +1362,26 @@ private:
       QHBoxLayout *header_layout = _plugin_widget->horizontalLayout_2;
 
       // Move the instrument selection button (normally placed in the patch
-      // section header) to the left of the instrument name in the plugin
-      // widget header, since the patch section is hidden in Half/Full mode.
-      header_layout->insertWidget(header_layout->indexOf(_plugin_widget->info_button),
-                                  _patch_widget->select_instrument);
+      // section header) to the left edge of the plugin widget header, since
+      // the patch section is hidden in Half/Full mode. Use a fixed index so
+      // the order is idempotent when switching directly between Half and
+      // Full mode.
+      header_layout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+
+      // The instrument name input widget is normally placed in the patch
+      // section header as well. Move it next to the selection button so that
+      // the instrument name can still be seen and edited in Half/Full mode.
+      header_layout->insertWidget(1, _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // The plugin widget header is much wider than the patch section header,
+      // so limit the name input to the width of 32 characters.
+      {
+        constexpr int num_name_chars = 32;
+        const QFontMetrics fm(_patch_widget->name_widget->font());
+        _patch_widget->name_widget->setMaximumWidth(fm.horizontalAdvance('9') * num_name_chars + 10);
+      }
 
       const int pos = header_layout->indexOf(_plugin_widget->random100_button) + 1;
 
@@ -1418,6 +1433,16 @@ private:
       // Move the instrument selection button back to the patch section header.
       patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+
+      // Move the instrument name input widget back to the patch section header.
+      _patch_widget->horizontalLayout->insertWidget(
+          _patch_widget->horizontalLayout->indexOf(_patch_widget->through_onoff),
+          _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // Remove the Half/Full mode width limitation. In normal mode the patch
+      // section header itself determines the width.
+      _patch_widget->name_widget->setMaximumWidth(QWIDGETSIZE_MAX);
 
       horizontalLayout_8->insertWidget(0, mute_button);
       horizontalLayout_8->insertWidget(1, solo_button);
