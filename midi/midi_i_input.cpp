@@ -1246,6 +1246,10 @@ void MIDI_editor_and_midi_learn_InputMessageHasBeenReceived(const symbol_t *port
 	
 	if (MIXER_is_saving())
 		return;
+
+#if !defined(RELEASE)
+	{static int i = 0; printf("midi_i_input.cpp: %d %s: %x %x %x\n", i++, port_name->name, cc, data1, data2); }
+#endif
 	
 	bool isplaying = is_playing();
 	

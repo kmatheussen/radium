@@ -21,6 +21,11 @@
 
 #include "RhiWindow.hpp"
 #include "Widget_proc.h"
+
+#ifdef FOR_MACOSX
+#include "../macosx/cocoa_Helpers_proc.h"
+#endif
+
 //#include "Vertices.hpp"
 extern QRhi *g_rhi;
 extern int g_msaa_samples;
@@ -28,6 +33,14 @@ extern bool g_vsync_enabled;
 
 
 static QThread *g_thread = NULL;
+
+#ifdef FOR_MACOSX
+static void rhi_window_visibility_changed(void *userdata, bool is_on_screen)
+{
+	radium::RhiWindow *rhi_window = static_cast<radium::RhiWindow*>(userdata);
+	rhi_window->MAIN_set_window_is_on_screen(is_on_screen);
+}
+#endif
 
 
 //! [rhiwindow-ctor]
@@ -130,7 +143,7 @@ void radium::RhiWindow::exposeEvent(QExposeEvent *)
 		if (is_exposed)
 		{
 			//printf("     1.5. Expose event: About to call render\n");
-			QRHI_render();
+			QRHI_render_in_autorelease_pool();
 			//printf("    2. Expose event: Render() finished, puttning a requestUpdate event on queue\n");
 			const QSize surfaceSize = _hasSwapChain ? _swap_chain->surfacePixelSize() : QSize();
 			if (!surfaceSize.isEmpty())
@@ -166,7 +179,7 @@ bool radium::RhiWindow::event(QEvent *e)
 					{
 						const QSize surfaceSize = _hasSwapChain ? _swap_chain->surfacePixelSize() : QSize();
 						if (!surfaceSize.isEmpty())
-							QRHI_render();
+							QRHI_render_in_autorelease_pool();
 					});
 			}
 			break;
@@ -178,6 +191,9 @@ bool radium::RhiWindow::event(QEvent *e)
 			auto *surfaceEvent = static_cast<QPlatformSurfaceEvent *>(e);
 			if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
 			{
+			    // The NSWindow behind the QWindow is going away; stop watching it.
+			    MAIN_unwatch_window_visibility();
+
 			    MAIN_put_event([this](void)
 					{
 					    QRHI_releaseSwapChain();
@@ -185,6 +201,9 @@ bool radium::RhiWindow::event(QEvent *e)
 			}
 			else if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated)
 			{
+			    // (Re-)attach to the new NSWindow: the occlusion state lives there.
+			    MAIN_watch_window_visibility();
+
 			    MAIN_put_event([this](void)
 					{
 					    if (!_hasSwapChain)
@@ -274,13 +293,28 @@ void radium::RhiWindow::QRHI_handle_thread_events(void)
 		{
 			QThread::msleep(5);
 		}
+		else if (!_window_is_on_screen)
+		{
+			// The window is covered/minimised or its display is asleep. Rendering now
+			// would make macOS leak one window-sized IOSurface per frame (see the
+			// comment above OS_OSX_watch_window_visibility), so wait.
+			QThread::msleep(50);
+
+			// Safety net: re-read the occlusion state now and then, in case a
+			// notification was missed while we were paused.
+			if (++_num_visibility_waits >= 10)
+			{
+				_num_visibility_waits = 0;
+				MAIN_refresh_window_visibility_async();
+			}
+		}
 		else
 		{
 			if (target_frame_ms > 0.0)
 			{
 				const auto frame_start = std::chrono::steady_clock::now();
 
-				QRHI_render();
+				QRHI_render_in_autorelease_pool();
 
 				const double elapsed_ms =
 					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
@@ -290,7 +324,7 @@ void radium::RhiWindow::QRHI_handle_thread_events(void)
 			}
 			else
 			{
-				QRHI_render();
+				QRHI_render_in_autorelease_pool();
 			}
 		}
 	}
@@ -359,6 +393,79 @@ void radium::RhiWindow::QRHI_request_update_from_thread(void)
 #endif
 }
 
+// Called on the main thread from the macOS visibility watch.
+void radium::RhiWindow::MAIN_set_window_is_on_screen(bool is_on_screen)
+{
+	// Escape hatch, in case a system reports occlusion state in a way that would
+	// incorrectly pause rendering (some remote/headless setups). Note: not
+	// documented in the user manual; only for troubleshooting.
+	if (std::getenv("RADIUM_DISABLE_OCCLUSION_PAUSE") != NULL)
+		return;
+
+	if (is_on_screen == _window_is_on_screen.exchange(is_on_screen))
+		return;
+
+	//printf("RhiWindow: window is %s\n", is_on_screen ? "on screen" : "not on screen, pausing rendering");
+
+#if !THREADED_GFX
+	if (is_on_screen)
+		requestUpdate();
+#endif
+}
+
+void radium::RhiWindow::MAIN_watch_window_visibility(void)
+{
+#ifdef FOR_MACOSX
+	R_ASSERT_NON_RELEASE(THREADING_is_main_thread());
+
+	OS_OSX_watch_window_visibility((void*)(intptr_t)winId(), rhi_window_visibility_changed, this);
+	_watching_window_visibility = true;
+#endif
+}
+
+void radium::RhiWindow::MAIN_unwatch_window_visibility(void)
+{
+#ifdef FOR_MACOSX
+	if (!_watching_window_visibility)
+		return;
+
+	_watching_window_visibility = false;
+	OS_OSX_unwatch_window_visibility();
+#endif
+}
+
+// Runs on the main thread.
+void radium::RhiWindow::MAIN_refresh_window_visibility(void)
+{
+#ifdef FOR_MACOSX
+	OS_OSX_refresh_window_visibility();
+#endif
+}
+
+// Called from the RHI thread while rendering is paused.
+void radium::RhiWindow::MAIN_refresh_window_visibility_async(void)
+{
+	QMetaObject::invokeMethod(this, [this]()
+		{
+			MAIN_refresh_window_visibility();
+		},
+		Qt::QueuedConnection);
+}
+
+// The RHI thread has no autorelease pool, so wrap every frame in one. Without
+// it, autoreleased objects created while rendering (drawables, Metal objects)
+// pile up until the thread's next pool, which never comes.
+void radium::RhiWindow::QRHI_render_in_autorelease_pool(void)
+{
+#ifdef FOR_MACOSX
+	void *pool = OS_OSX_autorelease_pool_push();
+	QRHI_render();
+	OS_OSX_autorelease_pool_pop(pool);
+#else
+	QRHI_render();
+#endif
+}
+
 void radium::RhiWindow::QRHI_stop_rendering(void)
 {
 	_stop_rendering = true;
@@ -378,6 +485,8 @@ void radium::RhiWindow::QRHI_set_thread_priority(bool high)
 	void radium::RhiWindow::MAIN_init(const QFont &font)
 	{
 		R_ASSERT_NON_RELEASE(THREADING_is_main_thread());
+
+		MAIN_watch_window_visibility();
 
 		//printf("INIT CALLED\n");
 		if (g_thread==NULL)
@@ -606,6 +715,11 @@ void radium::RhiWindow::QRHI_render()
 	R_ASSERT_NON_RELEASE(QThread::currentThread() == g_thread);
 
 	if (_stop_rendering)
+		return;
+
+	// Never render while the window is not composited (covered, minimised, or its
+	// display asleep). macOS would leak one window-sized IOSurface per frame.
+	if (!_window_is_on_screen)
 		return;
 
 	const QSize surfaceSize = _hasSwapChain ? _swap_chain->surfacePixelSize() : QSize();

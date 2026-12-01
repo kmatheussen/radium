@@ -36,6 +36,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <algorithm>
 
 #include <QTimer>
+#include <QPainter>
+
+#include "Qt_colors_proc.h"
 
 #include "Qt_MyQScrollBar.hpp"
 
@@ -236,6 +239,77 @@ static struct Patch *insert_effect_patch_after(struct Patch *insert_after, struc
   return new_patch;
 }
 
+// A small status light in the two narrow section headers. The headers stay
+// visible when the compressor/equalizer body is hidden, so the light shows
+// whether the section is enabled even when its controls are not visible.
+class Section_enabled_indicator : public QWidget
+{
+	QColor _on_color;
+	bool _is_on = false;
+	bool _is_bypassed = false;
+	QString _tooltip;
+
+public:
+	Section_enabled_indicator(QWidget *parent = NULL)
+		: QWidget(parent)
+	{
+		const QFontMetrics fm(QApplication::font());
+		setFixedHeight(std::max(8, (fm.height() + 1) / 2));
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
+
+	void set_state(bool is_on, bool is_bypassed, const QColor &on_color, const QString &tooltip)
+	{
+		if (_is_on == is_on && _is_bypassed == is_bypassed && _on_color == on_color && _tooltip == tooltip)
+			return;
+
+		_is_on = is_on;
+		_is_bypassed = is_bypassed;
+		_on_color = on_color;
+		_tooltip = tooltip;
+		setToolTip(_tooltip);
+		update();
+	}
+
+	void paintEvent(QPaintEvent *event) override
+	{
+		TRACK_PAINT();
+
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const qreal margin = 1.0 * g_gfx_scale;
+		const qreal diameter = std::min(width(), height()) - 2.0 * margin;
+		if (diameter <= 0.0)
+			return;
+
+		const QRectF rect((width() - diameter) / 2.0,
+		                  (height() - diameter) / 2.0,
+		                  diameter,
+		                  diameter);
+
+		if (_is_on)
+		{
+			QColor color = _on_color;
+			if (_is_bypassed)
+				color.setAlphaF(color.alphaF() * 0.35);
+
+			p.setPen(Qt::NoPen);
+			p.setBrush(color);
+			p.drawEllipse(rect);
+		}
+		else
+		{
+			QColor color = get_qcolor(BUTTONS_TEXT_COLOR_NUM);
+			color.setAlphaF(0.45);
+
+			p.setPen(QPen(color, std::max(1.0, 1.0 * g_gfx_scale)));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5));
+		}
+	}
+};
+
   
 class Audio_instrument_widget : public QWidget, public Ui::Audio_instrument_widget{
   Q_OBJECT;
@@ -253,6 +327,8 @@ public:
   Compressor_widget *_comp_widget;
   LLM_fx_tune_widget *_fx_tune_widget;
   MyQCheckBox *_llm_checkbox;
+  Section_enabled_indicator *_compressor_enabled_indicator;
+  Section_enabled_indicator *_equalizer_enabled_indicator;
 
   int64_t _mixerstrip_guinum = -1;
 
@@ -307,6 +383,8 @@ public:
     , _sample_requester_widget(NULL)
     , _fx_tune_widget(NULL)
     , _llm_checkbox(NULL)
+    , _compressor_enabled_indicator(NULL)
+    , _equalizer_enabled_indicator(NULL)
       //, _is_large(false)
     , _size_type(SIZETYPE_NORMAL) //patch->widget_height_type)
     , _size_type_before_hidden(patch->widget_height_type)
@@ -316,6 +394,13 @@ public:
     _ab_checkbox_width=gui_textWidth("12", -1) * 3 / 2;
     
     setupUi(this);    
+
+    // Place the status lights below the arrows, above the vertical text.
+    _compressor_enabled_indicator = new Section_enabled_indicator(compressorWidget);
+    verticalLayout_15->insertWidget(verticalLayout_15->indexOf(show_compressor), _compressor_enabled_indicator);
+
+    _equalizer_enabled_indicator = new Section_enabled_indicator(equalizerWidget);
+    verticalLayout_16->insertWidget(verticalLayout_16->indexOf(show_equalizer), _equalizer_enabled_indicator);
 
     scrollArea->setHorizontalScrollBar(new Qt_MyQScrollBar(Qt::Horizontal));
     scrollArea->setVerticalScrollBar(new Qt_MyQScrollBar(Qt::Vertical));
@@ -1942,6 +2027,8 @@ public:
     
     if (_comp_widget->isVisible())
       _comp_widget->calledRegularlyByParent();
+
+    update_section_enabled_indicators();
   }
 
   void adjust_height_to_fit_content(void){
@@ -2081,10 +2168,71 @@ public:
     }
   }
 
+  void update_section_enabled_indicators(void)
+  {
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL || plugin->type == NULL)
+      return;
+
+    const SoundPluginType *type = plugin->type;
+    const int num_effects = type->num_effects;
+    const bool bypassed = is_bypassed(plugin);
+
+    const bool compressor_on = PLUGIN_get_effect_value(plugin, num_effects + EFFNUM_COMP_ONOFF, VALUE_FROM_PLUGIN) >= 0.5f;
+    const QColor compressor_color = get_qcolor(get_effect_color(plugin, num_effects + EFFNUM_COMP_ONOFF));
+
+    QString compressor_tooltip;
+    if (!compressor_on)
+      compressor_tooltip = "Compressor is disabled";
+    else if (bypassed)
+      compressor_tooltip = "Compressor is enabled (the instrument is bypassed)";
+    else
+      compressor_tooltip = "Compressor is enabled";
+
+    _compressor_enabled_indicator->set_state(compressor_on, bypassed, compressor_color, compressor_tooltip);
+
+    const int eq_onoff_effects[] = {
+      EFFNUM_LOWPASS_ONOFF,
+      EFFNUM_HIGHPASS_ONOFF,
+      EFFNUM_EQ1_ONOFF,
+      EFFNUM_EQ2_ONOFF,
+      EFFNUM_LOWSHELF_ONOFF,
+      EFFNUM_HIGHSHELF_ONOFF
+    };
+
+    int num_active_bands = 0;
+    for (int system_effect : eq_onoff_effects)
+    {
+      if (PLUGIN_get_effect_value(plugin, num_effects + system_effect, VALUE_FROM_PLUGIN) >= 0.5f)
+        num_active_bands++;
+    }
+
+    const bool equalizer_on = num_active_bands > 0;
+    // Keep the equalizer light blue, distinct from the compressor light and
+    // from the per-band automation colors.
+    const QColor equalizer_color = get_qcolor(AUTOMATION4_COLOR_NUM);
+
+    QString equalizer_tooltip;
+    if (!equalizer_on)
+      equalizer_tooltip = "Equalizer is disabled";
+    else
+    {
+      equalizer_tooltip = QString("Equalizer is enabled (%1 active band%2)")
+        .arg(num_active_bands)
+        .arg(num_active_bands == 1 ? "" : "s");
+      if (bypassed)
+        equalizer_tooltip += " (the instrument is bypassed)";
+    }
+
+    _equalizer_enabled_indicator->set_state(equalizer_on, bypassed, equalizer_color, equalizer_tooltip);
+  }
+
   void updateWidgets(void){
     radium::ScopedGeneration scoped_update(_is_updating);
     
     //printf("updateWidgets %s\n", _patch->name);
+
+    update_section_enabled_indicators();
     set_arrow_style(controlsArrow, false);
     set_arrow_style(arrow2, false);
     set_arrow_style(arrow3);
@@ -2108,6 +2256,9 @@ public:
     compressorWidget->setFixedWidth(fontheight);
     equalizerWidget->setFixedWidth(fontheight);
     mixerstripWidget->setFixedWidth(fontheight);
+
+    _compressor_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
+    _equalizer_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
     
     /*
     show_compressor->setFixedWidth(fontheight);

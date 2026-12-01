@@ -15,7 +15,7 @@
 #  define DEFAULT_SYSTEM_FONT_SIZE 11
 #  define DEFAULT_SYSTEM_FONT_WEIGHT QFont::Black
 
-#  define DEFAULT_EDITOR_FONT_FAMILY "Cousine"
+#  define DEFAULT_EDITOR_FONT_FAMILY "Intel One Mono"
 #  define DEFAULT_EDITOR_FONT_SIZE 12
 #  define DEFAULT_EDITOR_FONT_WEIGHT QFont::Normal
 #endif

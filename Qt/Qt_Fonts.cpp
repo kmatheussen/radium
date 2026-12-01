@@ -27,6 +27,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <qapplication.h>
 #include <QTextStream>
 
+#if defined(FOR_MACOSX) && __has_include(<QtGui/private/qfont_p.h>)
+#include <QtGui/private/qfont_p.h>
+#include <QtGui/private/qfontengine_p.h>
+#include <typeinfo>
+#include <cxxabi.h>
+#endif
+
 #include "../config/config.h"
 
 #include "../common/nsmtracker.h"
@@ -241,7 +248,7 @@ void setFontValues(struct Tracker_Windows *tvisual){
   QFontMetrics fm(hinted_font);
 
   tvisual->fontwidth      = fm.horizontalAdvance("#") + 1;
-  tvisual->org_fontheight = fm.height() - 1;
+  tvisual->org_fontheight = fm.height() - 2;
   tvisual->fontheight     = tvisual->org_fontheight;
 
   tvisual->must_redraw = true;
@@ -510,6 +517,31 @@ int GFX_get_num_characters(struct Tracker_Windows *tvisual, const char *text, in
     return len;
   else
     return find_text_length(fn, string, max_width, 0, len-1);
+}
+
+// Print the class name of the font engine Qt actually uses. Qt has no public API for this,
+// so we go through the private QFontPrivate/QFontEngine headers (RTTI gives the exact class name).
+void GFX_logFontEngine(void)
+{
+#if defined(FOR_MACOSX) && __has_include(<QtGui/private/qfont_p.h>)
+	QFontEngine *engine = QFontPrivate::get(QApplication::font())->engineForScript(QChar::Script_Common);
+	if (engine == NULL)
+	{
+		printf("Font engine: none\n");
+		return;
+	}
+
+	// The font database wraps the real engine in a QFontEngineMulti (for font fallback).
+	if (engine->type() == QFontEngine::Multi)
+		engine = static_cast<QFontEngineMulti*>(engine)->engine(0);
+
+	int status = 0;
+	char *name = abi::__cxa_demangle(typeid(*engine).name(), NULL, NULL, &status);
+	printf("Font engine: %s\n", status == 0 ? name : "(unknown)");
+	free(name);
+#else
+	printf("Font engine: unknown (Qt private headers not available)\n");
+#endif
 }
 
 #endif // USE_QT_VISUAL

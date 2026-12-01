@@ -76,6 +76,163 @@ bool OS_OSX_is_key_window(void *void_nsview){
   return [[view window] isKeyWindow];
 }
 
+// ----------------------------------------------------------------------------
+// On-screen visibility (occlusion / display sleep)
+// ----------------------------------------------------------------------------
+//
+// While a window is not being composited (covered by other windows, minimised,
+// hidden, or its display asleep), macOS hands out a brand new IOSurface-backed
+// drawable from CAMetalLayer for every frame instead of recycling the drawable
+// pool, and never reclaims them. Continuously rendering in that state leaks one
+// window-sized IOSurface per frame until the per-process IOSurface limit (16384)
+// is reached, after which drawable allocation fails and Qt crashes. RhiWindow
+// therefore stops rendering while the window is not on screen; this is how it
+// is told.
+
+static OS_OSX_visibility_callback_t g_visibility_callback = NULL;
+static void *g_visibility_userdata = NULL;
+static NSWindow *g_visibility_window = nil;
+static NSMutableArray *g_visibility_default_observers = nil;
+static NSMutableArray *g_visibility_workspace_observers = nil;
+static bool g_visibility_is_visible = true;
+
+static bool visibility_window_is_on_screen(void)
+{
+	if (g_visibility_window == nil)
+		return true;
+
+	if (([g_visibility_window occlusionState] & NSWindowOcclusionStateVisible) == 0)
+		return false;
+
+	NSScreen *screen = [g_visibility_window screen];
+	if (screen != nil)
+	{
+		NSNumber *screen_number = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+		if (screen_number != nil)
+		{
+			const CGDirectDisplayID display = (CGDirectDisplayID)[screen_number unsignedIntValue];
+			if (CGDisplayIsAsleep(display))
+				return false;
+		}
+	}
+
+	return true;
+}
+
+static void visibility_update(void)
+{
+	if (g_visibility_callback == NULL)
+		return;
+
+	const bool is_visible = visibility_window_is_on_screen();
+	if (is_visible == g_visibility_is_visible)
+		return;
+
+	g_visibility_is_visible = is_visible;
+	g_visibility_callback(g_visibility_userdata, is_visible);
+}
+
+void OS_OSX_watch_window_visibility(void *void_nsview, OS_OSX_visibility_callback_t callback, void *userdata)
+{
+	if (![NSThread isMainThread])
+	{
+		dispatch_async(dispatch_get_main_queue(), ^{
+			OS_OSX_watch_window_visibility(void_nsview, callback, userdata);
+		});
+		return;
+	}
+
+	OS_OSX_unwatch_window_visibility();
+
+	NSView *view = (NSView*)void_nsview;
+	g_visibility_window = view == nil ? nil : [view window];
+	g_visibility_callback = callback;
+	g_visibility_userdata = userdata;
+
+	g_visibility_default_observers = [[NSMutableArray alloc] init];
+	if (g_visibility_window != nil)
+	{
+		id observer = [[NSNotificationCenter defaultCenter]
+			addObserverForName:NSWindowDidChangeOcclusionStateNotification
+			            object:g_visibility_window
+			             queue:[NSOperationQueue mainQueue]
+			        usingBlock:^(NSNotification *notification) {
+			visibility_update();
+		}];
+		if (observer != nil)
+			[g_visibility_default_observers addObject:observer];
+	}
+
+	NSNotificationCenter *workspace_center = [[NSWorkspace sharedWorkspace] notificationCenter];
+	g_visibility_workspace_observers = [[NSMutableArray alloc] init];
+	for (NSString *name in @[NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification])
+	{
+		id observer = [workspace_center addObserverForName:name
+		                                            object:nil
+		                                             queue:[NSOperationQueue mainQueue]
+		                                        usingBlock:^(NSNotification *notification) {
+			visibility_update();
+		}];
+		if (observer != nil)
+			[g_visibility_workspace_observers addObject:observer];
+	}
+
+	g_visibility_is_visible = visibility_window_is_on_screen();
+	if (g_visibility_callback != NULL)
+		g_visibility_callback(g_visibility_userdata, g_visibility_is_visible);
+}
+
+void OS_OSX_refresh_window_visibility(void)
+{
+	if (![NSThread isMainThread])
+	{
+		dispatch_async(dispatch_get_main_queue(), ^{
+			OS_OSX_refresh_window_visibility();
+		});
+		return;
+	}
+
+	visibility_update();
+}
+
+void OS_OSX_unwatch_window_visibility(void)
+{
+	// Stop delivering callbacks to the (possibly dying) window right away, even
+	// if the rest has to be done on the main thread.
+	g_visibility_callback = NULL;
+	g_visibility_userdata = NULL;
+
+	// Removing observers is thread-safe, so this does not need to be deferred.
+	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+	for (id observer in g_visibility_default_observers)
+		[center removeObserver:observer];
+	[g_visibility_default_observers release];
+	g_visibility_default_observers = nil;
+
+	NSNotificationCenter *workspace_center = [[NSWorkspace sharedWorkspace] notificationCenter];
+	for (id observer in g_visibility_workspace_observers)
+		[workspace_center removeObserver:observer];
+	[g_visibility_workspace_observers release];
+	g_visibility_workspace_observers = nil;
+
+	g_visibility_window = nil;
+}
+
+// Exported by libobjc (this is what @autoreleasepool compiles down to), but not
+// declared in the public SDK headers.
+extern "C" void *objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void *context);
+
+void *OS_OSX_autorelease_pool_push(void)
+{
+	return objc_autoreleasePoolPush();
+}
+
+void OS_OSX_autorelease_pool_pop(void *pool)
+{
+	objc_autoreleasePoolPop(pool);
+}
+
 static bool s_very_fullscreen = false;
 static NSRect s_org_frame;
 static NSWindowStyleMask s_org_style_mask;
