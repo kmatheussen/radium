@@ -430,6 +430,10 @@ public:
 
     _patch_widget = new Patch_widget(this,patch);
     voiceBox_layout->insertWidget(0,_patch_widget, 1);
+
+    // The instrument selection button is normally placed in the patch
+    // section header, where it stays visible also when the patch is hidden.
+    patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
     //if(false && plugin->type->play_note==NULL)
     //  _patch_widget->voices_widget->setDisabled(true);
 
@@ -2168,6 +2172,44 @@ public:
     }
   }
 
+  // Show or hide everything to the left of the "Controls Visible" column.
+  // The patch section's own show/hide button stays visible.
+  void update_patch_section_visibility(void)
+  {
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL)
+      return;
+
+    // Half/Full mode hides these widgets itself. Do not bring them back here.
+    if (_size_type != SIZETYPE_NORMAL)
+      return;
+
+    const bool show_patch = plugin->show_patch_gui;
+    const int controls_index = effects_layout->indexOf(controlsWidget);
+
+    for (int i = 0; i < controls_index; i++)
+    {
+      QWidget *widget = effects_layout->itemAt(i)->widget();
+      if (widget == NULL || widget == patchSectionWidget)
+        continue;
+
+      bool widget_is_visible = show_patch;
+
+      if (widget == browserWidget)
+        widget_is_visible = show_patch && _sample_requester_widget != NULL;
+      else if (widget == _sample_requester_widget)
+        widget_is_visible = show_patch && plugin->show_browser_gui;
+      else if (widget == _plugin_widget)
+        widget_is_visible = show_patch && plugin->show_controls_gui;
+
+      widget->setVisible(widget_is_visible);
+    }
+
+    // Keep an expanding spacer available when the plugin widget is hidden,
+    // either because "Controls Visible" is off or because the patch is hidden.
+    spacer_holder->setVisible(!plugin->show_controls_gui || !show_patch);
+  }
+
   void update_section_enabled_indicators(void)
   {
     SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
@@ -2251,6 +2293,7 @@ public:
     QFontMetrics fm(QApplication::font());
     int fontheight = fm.height() + 3;
 
+    patchSectionWidget->setFixedWidth(fontheight);
     browserWidget->setFixedWidth(fontheight);
     controlsWidget->setFixedWidth(fontheight);
     compressorWidget->setFixedWidth(fontheight);
@@ -2417,6 +2460,7 @@ public:
 
     _comp_widget->update_gui();
 
+    show_patch->setChecked(plugin->show_patch_gui);
     show_browser->setChecked(plugin->show_browser_gui);
     show_controls->setChecked(plugin->show_controls_gui);
     show_equalizer->setChecked(plugin->show_equalizer_gui);
@@ -2424,6 +2468,7 @@ public:
     show_mixer_strip->setChecked(plugin->show_mixer_strip_gui);
 
     update_mixer_strip(plugin->show_mixer_strip_gui);
+    update_patch_section_visibility();
 
     switch(plugin->pitch_type){
       case SPT_DISABLED:
@@ -2651,8 +2696,8 @@ private:
       QHBoxLayout *header_layout = _plugin_widget->horizontalLayout_2;
 
       // Move the instrument selection button (normally placed in the patch
-      // widget header) to the left of the instrument name in the plugin
-      // widget header, since the patch widget is hidden in Half/Full mode.
+      // section header) to the left of the instrument name in the plugin
+      // widget header, since the patch section is hidden in Half/Full mode.
       header_layout->insertWidget(header_layout->indexOf(_plugin_widget->info_button),
                                   _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
@@ -2704,8 +2749,8 @@ private:
     // outputs widget. (They become visible again when the outputs widget
     // was re-shown by the loop above.)
     {
-      // Move the instrument selection button back to the patch widget header.
-      _patch_widget->horizontalLayout->insertWidget(0, _patch_widget->select_instrument);
+      // Move the instrument selection button back to the patch section header.
+      patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
 
       horizontalLayout_8->insertWidget(0, mute_button);
@@ -3046,8 +3091,20 @@ public slots:
     const SoundPluginType *type = plugin->type;
     int effect_num = type->num_effects + EFFNUM_BROWSER_SHOW_GUI;
     PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
-    if(_sample_requester_widget!=NULL)
-      _sample_requester_widget->setVisible(val);
+    update_patch_section_visibility();
+  }
+
+  void on_show_patch_toggled(bool val){
+    if (_is_updating > 0)
+      return;
+    
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin==NULL) return;
+    
+    const SoundPluginType *type = plugin->type;
+    int effect_num = type->num_effects + EFFNUM_PATCH_SHOW_GUI;
+    PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
+    update_patch_section_visibility();
   }
 
   void on_show_controls_toggled(bool val){
@@ -3060,8 +3117,7 @@ public slots:
     const SoundPluginType *type = plugin->type;
     int effect_num = type->num_effects + EFFNUM_CONTROLS_SHOW_GUI;
     PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
-    _plugin_widget->setVisible(val);
-    spacer_holder->setVisible(!val);
+    update_patch_section_visibility();
   }
 
   void on_show_equalizer_toggled(bool val){
