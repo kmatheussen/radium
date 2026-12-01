@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../common/sequencer_proc.h"
 #include "../common/dyn_type.h"
 #include "../common/hashmap_proc.h"
+#include "../common/settings_proc.h"
 
 #include "../audio/SoundPlugin_proc.h"
 #include "../audio/SoundPluginRegistry_proc.h"
@@ -237,6 +238,11 @@ static struct Patch *insert_effect_patch_after(struct Patch *insert_after, struc
   }
 
   return new_patch;
+}
+
+static bool should_animate_llm_checkbox(void)
+{
+  return !SETTINGS_read_bool("llm_assistant_opened_twice", false);
 }
 
 // A small status light in the two narrow section headers. The headers stay
@@ -1597,24 +1603,46 @@ public:
       gridLayout_3->setRowStretch(0, 1);
       gridLayout_3->setRowStretch(1, 0);
 
-      // Checkbox in the instrument header, to the right of the "Configure
-      // Auto-suspend" button, which shows/hides the LLM effect tuning
-      // terminal. The terminal starts hidden so it does not take up space
-      // unless it is used.
-      _llm_checkbox = new MyQCheckBox("LLM", _plugin_widget);
+      // Checkbox below the instrument-selection button in the patch section
+      // header, which shows/hides the LLM effect tuning terminal. The terminal
+      // starts hidden so it does not take up space unless it is used.
+      _llm_checkbox = new MyQCheckBox("ai-sparkles-yellow.svg", patchSectionWidget);
       _llm_checkbox->setToolTip("Show the LLM effect tuning terminal.\nRight-click to configure keybinding.");
-      _llm_checkbox->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-      // Insert after the fixed spacer that follows the "Configure
-      // Auto-suspend" button, so no unused fixed gap is left on the right
-      // side of the checkbox when the window is narrowed.
-      _plugin_widget->horizontalLayout_2->insertWidget(_plugin_widget->horizontalLayout_2->indexOf(_plugin_widget->auto_bypass_menu_button) + 2,
-                                                       _llm_checkbox);
+      _llm_checkbox->_hovered_callback = [](bool hovered){
+        GFX_SetStatusBar(hovered ? "Show AI assistant" : "");
+      };
+      {
+        const QFontMetrics fm(QApplication::font());
+        const int button_size = fm.height() * 4 / 3;
+        _llm_checkbox->setFixedSize(button_size, button_size);
+      }
+      patchSectionLayout->addWidget(_llm_checkbox);
+      _llm_checkbox->set_attention_icon_sequence(QStringList()
+                                                 << "ai-sparkles-yellow-1.svg"
+                                                 << "ai-sparkles-yellow.svg"
+                                                 << "ai-sparkles-yellow-3.svg"
+                                                 << "ai-sparkles-yellow.svg");
       _llm_checkbox->setChecked(false);
+      _llm_checkbox->set_attention(should_animate_llm_checkbox());
       _fx_tune_widget->setVisible(false);
       _llm_checkbox->_show_popup_menu = [](){
         S7CALL2(void_void, "FROM_C-show-llm-fx-tune-popup-menu");
       };
       QObject::connect(_llm_checkbox, &QCheckBox::toggled, [this](bool visible){
+        if (visible){
+          if (!SETTINGS_read_bool("llm_assistant_has_been_opened", false)){
+            SETTINGS_write_bool("llm_assistant_has_been_opened", true);
+          } else if (!SETTINGS_read_bool("llm_assistant_opened_twice", false)){
+            SETTINGS_write_bool("llm_assistant_opened_twice", true);
+            GFX_update_all_instrument_widgets();
+          }
+        }
+
+        // Yellow sparkles are easier to notice in the unpressed state; use
+        // the white icon when selected, where the background is light/green.
+        _llm_checkbox->setText(visible ? "ai-sparkles.svg" : "ai-sparkles-yellow.svg");
+        _llm_checkbox->set_attention(!visible && should_animate_llm_checkbox());
+
         if (_fx_tune_widget == NULL)
           return;
 
@@ -2460,6 +2488,14 @@ public:
 
     _comp_widget->update_gui();
 
+    if (_llm_checkbox != NULL){
+      const bool animate_llm_sparkles = should_animate_llm_checkbox();
+      if (!animate_llm_sparkles && !_llm_checkbox->isChecked()
+          && _llm_checkbox->text() != "ai-sparkles-yellow.svg")
+        _llm_checkbox->setText("ai-sparkles-yellow.svg");
+      _llm_checkbox->set_attention(!_llm_checkbox->isChecked() && animate_llm_sparkles);
+    }
+
     show_patch->setChecked(plugin->show_patch_gui);
     show_browser->setChecked(plugin->show_browser_gui);
     show_controls->setChecked(plugin->show_controls_gui);
@@ -2702,6 +2738,11 @@ private:
                                   _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
 
+      // Keep the LLM button available in Half/Full mode too.
+      header_layout->insertWidget(header_layout->indexOf(_patch_widget->select_instrument) + 1,
+                                  _llm_checkbox);
+      _llm_checkbox->show();
+
       const int pos = header_layout->indexOf(_plugin_widget->random100_button) + 1;
 
       header_layout->insertWidget(pos, mute_button);
@@ -2749,9 +2790,12 @@ private:
     // outputs widget. (They become visible again when the outputs widget
     // was re-shown by the loop above.)
     {
-      // Move the instrument selection button back to the patch section header.
+      // Move the instrument selection and LLM buttons back to the patch
+      // section header.
       patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+      patchSectionLayout->addWidget(_llm_checkbox);
+      _llm_checkbox->show();
 
       horizontalLayout_8->insertWidget(0, mute_button);
       horizontalLayout_8->insertWidget(1, solo_button);

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Original sparkle icon created for Radium. No external source; no attribution required. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <g fill="#ffd600">
+    <path d="M12 2l1.9 5.8L20 9.7l-6.1 1.9L12 17.4l-1.9-5.8L4 9.7l6.1-1.9L12 2z"/>
+    <path d="M19 14l.7 2.3L22 17l-2.3.7L19 20l-.7-2.3L16 17l2.3-.7L19 14z"/>
+    <path d="M5 3l.5 1.5L7 5l-1.5.5L5 7l-.5-1.5L3 5l1.5-.5L5 3z"/>
+  </g>
+</svg>
