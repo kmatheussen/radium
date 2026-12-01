@@ -60,6 +60,7 @@ GCDIR ?= bin/packages/gc-8.2.8
 QHTTPSERVER_PATH ?= $(shell pwd)/bin/packages/qhttpserver-master
 
 LIBGIG_PATH ?= $(shell pwd)/bin/packages/libgig/src
+LIBGIG_STAMP ?= $(shell pwd)/bin/packages/libgig/.patched
 
 LV2_INCLUDE_PATH ?= $(shell pwd)/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/LV2_SDK/lv2
 LILV_INCLUDE_PATH ?= $(shell pwd)/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/LV2_SDK/lilv/
@@ -3087,8 +3088,14 @@ $(T)RIFF.o: $(LIBGIG_PATH)/RIFF.cpp
 $(T)SF.o: $(LIBGIG_PATH)/SF.cpp
 	$(CCC2) -c $(LIBGIG_PATH)/SF.cpp $(CPPOPT) $(LIBGIG_FLAGS) -Wno-error
 
- $(LIBGIG_PATH)/RIFF.cpp $(LIBGIG_PATH)/SF.cpp: bin/packages/libgig-4.5.1.tar.bz2
-	cd bin/packages && rm -fr libgig && tar xvjf libgig-4.5.1.tar.bz2 && mv libgig-4.5.1 libgig && touch $(LIBGIG_PATH)/SF.cpp && patch -p0 <libgig_win32.patch && patch -p0 <libgig_dont_check_loops.patch && echo "#define VER_STRING \"4.5.1\"" >$(LIBGIG_PATH)/../win32/libgig_private.h
+# Use a stamp file instead of making RIFF.cpp and SF.cpp targets of one rule
+# with a recipe. Otherwise make -j runs the extraction/patch recipe once per
+# target concurrently, causing patch to fail with "Reversed (or previously
+# applied) patch detected".
+$(LIBGIG_STAMP): bin/packages/libgig-4.5.1.tar.bz2
+	cd bin/packages && rm -fr libgig && tar xvjf libgig-4.5.1.tar.bz2 && mv libgig-4.5.1 libgig && touch $(LIBGIG_PATH)/SF.cpp && patch -p0 <libgig_win32.patch && patch -p0 <libgig_dont_check_loops.patch && echo "#define VER_STRING \"4.5.1\"" >$(LIBGIG_PATH)/../win32/libgig_private.h && touch $(LIBGIG_STAMP)
+
+$(LIBGIG_PATH)/RIFF.cpp $(LIBGIG_PATH)/SF.cpp: | $(LIBGIG_STAMP)
 
 $(T)radium_s7_wrap.o: api/radium_s7_wrap.c 
 	$(CC2) api/radium_s7_wrap.c $(OPT) -Ibin/packages/s7
