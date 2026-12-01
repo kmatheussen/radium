@@ -846,7 +846,7 @@
   (when attention
     ;; How much of the original button color to keep. Lower value means more highlight.
     (define attention-mix (vector-ref (vector 0.35 0.55 0.75 0.55)
-                                      (modulo attention-phase 4)))
+                                      (i-modulo attention-phase 4)))
     (set! background-color (<gui> :mix-colors background-color "menu_keybinding_text" attention-mix))
     (set! selected-color (<gui> :mix-colors selected-color "menu_keybinding_text" attention-mix)))
 
