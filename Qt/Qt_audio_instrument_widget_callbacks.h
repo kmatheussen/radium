@@ -27,6 +27,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <algorithm>
 
 #include <QTimer>
+#include <QPainter>
+
+#include "Qt_colors_proc.h"
 
 #include "Qt_MyQScrollBar.hpp"
 
@@ -52,6 +55,77 @@ static Pd_Plugin_widget *AUDIOWIDGET_get_pd_plugin_widget(Audio_instrument_widge
 
 
 namespace{
+// A small status light in the two narrow section headers. The headers stay
+// visible when the compressor/equalizer body is hidden, so the light shows
+// whether the section is enabled even when its controls are not visible.
+class Section_enabled_indicator : public QWidget
+{
+	QColor _on_color;
+	bool _is_on = false;
+	bool _is_bypassed = false;
+	QString _tooltip;
+
+public:
+	Section_enabled_indicator(QWidget *parent = NULL)
+		: QWidget(parent)
+	{
+		const QFontMetrics fm(QApplication::font());
+		setFixedHeight(std::max(8, (fm.height() + 1) / 2));
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
+
+	void set_state(bool is_on, bool is_bypassed, const QColor &on_color, const QString &tooltip)
+	{
+		if (_is_on == is_on && _is_bypassed == is_bypassed && _on_color == on_color && _tooltip == tooltip)
+			return;
+
+		_is_on = is_on;
+		_is_bypassed = is_bypassed;
+		_on_color = on_color;
+		_tooltip = tooltip;
+		setToolTip(_tooltip);
+		update();
+	}
+
+	void paintEvent(QPaintEvent *event) override
+	{
+		TRACK_PAINT();
+
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const qreal margin = 1.0 * g_gfx_scale;
+		const qreal diameter = std::min(width(), height()) - 2.0 * margin;
+		if (diameter <= 0.0)
+			return;
+
+		const QRectF rect((width() - diameter) / 2.0,
+		                  (height() - diameter) / 2.0,
+		                  diameter,
+		                  diameter);
+
+		if (_is_on)
+		{
+			QColor color = _on_color;
+			if (_is_bypassed)
+				color.setAlphaF(color.alphaF() * 0.35);
+
+			p.setPen(Qt::NoPen);
+			p.setBrush(color);
+			p.drawEllipse(rect);
+		}
+		else
+		{
+			QColor color = get_qcolor(BUTTONS_TEXT_COLOR_NUM);
+			color.setAlphaF(0.45);
+
+			p.setPen(QPen(color, std::max(1.0, 1.0 * g_gfx_scale)));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5));
+		}
+	}
+};
+
   
 class Audio_instrument_widget : public QWidget, public Ui::Audio_instrument_widget{
   Q_OBJECT;
@@ -67,6 +141,8 @@ public:
   
   Sample_requester_widget *_sample_requester_widget;
   Compressor_widget *_comp_widget;
+  Section_enabled_indicator *_compressor_enabled_indicator;
+  Section_enabled_indicator *_equalizer_enabled_indicator;
 
   int64_t _mixerstrip_guinum = -1;
 
@@ -111,6 +187,8 @@ public:
     , _patch(patch)
     , _plugin_widget(NULL)
     , _sample_requester_widget(NULL)
+    , _compressor_enabled_indicator(NULL)
+    , _equalizer_enabled_indicator(NULL)
       //, _is_large(false)
     , _size_type(SIZETYPE_NORMAL) //patch->widget_height_type)
     , _size_type_before_hidden(patch->widget_height_type)
@@ -120,6 +198,13 @@ public:
     _ab_checkbox_width=gui_textWidth("12", -1) * 3 / 2;
     
     setupUi(this);    
+
+    // Place the status lights below the arrows, above the vertical text.
+    _compressor_enabled_indicator = new Section_enabled_indicator(compressorWidget);
+    verticalLayout_15->insertWidget(verticalLayout_15->indexOf(show_compressor), _compressor_enabled_indicator);
+
+    _equalizer_enabled_indicator = new Section_enabled_indicator(equalizerWidget);
+    verticalLayout_16->insertWidget(verticalLayout_16->indexOf(show_equalizer), _equalizer_enabled_indicator);
 
     scrollArea->setHorizontalScrollBar(new Qt_MyQScrollBar(Qt::Horizontal));
     scrollArea->setVerticalScrollBar(new Qt_MyQScrollBar(Qt::Vertical));
@@ -149,6 +234,10 @@ public:
 
     _patch_widget = new Patch_widget(this,patch);
     voiceBox_layout->insertWidget(0,_patch_widget, 1);
+
+    // The instrument selection button is normally placed in the patch
+    // section header, where it stays visible also when the patch is hidden.
+    patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
     //if(false && plugin->type->play_note==NULL)
     //  _patch_widget->voices_widget->setDisabled(true);
 
@@ -627,6 +716,8 @@ public:
     
     if (_comp_widget->isVisible())
       _comp_widget->calledRegularlyByParent();
+
+    update_section_enabled_indicators();
   }
 
   void adjust_height_to_fit_content(void){
@@ -757,10 +848,109 @@ public:
     }
   }
 
+  // Show or hide everything to the left of the "Controls Visible" column.
+  // The patch section's own show/hide button stays visible.
+  void update_patch_section_visibility(void)
+  {
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL)
+      return;
+
+    // Half/Full mode hides these widgets itself. Do not bring them back here.
+    if (_size_type != SIZETYPE_NORMAL)
+      return;
+
+    const bool show_patch = plugin->show_patch_gui;
+    const int controls_index = effects_layout->indexOf(controlsWidget);
+
+    for (int i = 0; i < controls_index; i++)
+    {
+      QWidget *widget = effects_layout->itemAt(i)->widget();
+      if (widget == NULL || widget == patchSectionWidget)
+        continue;
+
+      bool widget_is_visible = show_patch;
+
+      if (widget == browserWidget)
+        widget_is_visible = show_patch && _sample_requester_widget != NULL;
+      else if (widget == _sample_requester_widget)
+        widget_is_visible = show_patch && plugin->show_browser_gui;
+      else if (widget == _plugin_widget)
+        widget_is_visible = show_patch && plugin->show_controls_gui;
+
+      widget->setVisible(widget_is_visible);
+    }
+
+    // Keep an expanding spacer available when the plugin widget is hidden,
+    // either because "Controls Visible" is off or because the patch is hidden.
+    spacer_holder->setVisible(!plugin->show_controls_gui || !show_patch);
+  }
+
+  void update_section_enabled_indicators(void)
+  {
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL || plugin->type == NULL)
+      return;
+
+    const SoundPluginType *type = plugin->type;
+    const int num_effects = type->num_effects;
+    const bool bypassed = is_bypassed(plugin);
+
+    const bool compressor_on = PLUGIN_get_effect_value(plugin, num_effects + EFFNUM_COMP_ONOFF, VALUE_FROM_PLUGIN) >= 0.5f;
+    const QColor compressor_color = get_qcolor(get_effect_color(plugin, num_effects + EFFNUM_COMP_ONOFF));
+
+    QString compressor_tooltip;
+    if (!compressor_on)
+      compressor_tooltip = "Compressor is disabled";
+    else if (bypassed)
+      compressor_tooltip = "Compressor is enabled (the instrument is bypassed)";
+    else
+      compressor_tooltip = "Compressor is enabled";
+
+    _compressor_enabled_indicator->set_state(compressor_on, bypassed, compressor_color, compressor_tooltip);
+
+    const int eq_onoff_effects[] = {
+      EFFNUM_LOWPASS_ONOFF,
+      EFFNUM_HIGHPASS_ONOFF,
+      EFFNUM_EQ1_ONOFF,
+      EFFNUM_EQ2_ONOFF,
+      EFFNUM_LOWSHELF_ONOFF,
+      EFFNUM_HIGHSHELF_ONOFF
+    };
+
+    int num_active_bands = 0;
+    for (int system_effect : eq_onoff_effects)
+    {
+      if (PLUGIN_get_effect_value(plugin, num_effects + system_effect, VALUE_FROM_PLUGIN) >= 0.5f)
+        num_active_bands++;
+    }
+
+    const bool equalizer_on = num_active_bands > 0;
+    // Keep the equalizer light blue, distinct from the compressor light and
+    // from the per-band automation colors.
+    const QColor equalizer_color = get_qcolor(AUTOMATION4_COLOR_NUM);
+
+    QString equalizer_tooltip;
+    if (!equalizer_on)
+      equalizer_tooltip = "Equalizer is disabled";
+    else
+    {
+      equalizer_tooltip = QString("Equalizer is enabled (%1 active band%2)")
+        .arg(num_active_bands)
+        .arg(num_active_bands == 1 ? "" : "s");
+      if (bypassed)
+        equalizer_tooltip += " (the instrument is bypassed)";
+    }
+
+    _equalizer_enabled_indicator->set_state(equalizer_on, bypassed, equalizer_color, equalizer_tooltip);
+  }
+
   void updateWidgets(void){
     radium::ScopedGeneration scoped_update(_is_updating);
     
     //printf("updateWidgets %s\n", _patch->name);
+
+    update_section_enabled_indicators();
     set_arrow_style(controlsArrow, false);
     set_arrow_style(arrow2, false);
     set_arrow_style(arrow3);
@@ -779,11 +969,15 @@ public:
     QFontMetrics fm(QApplication::font());
     int fontheight = fm.height() + 3;
 
+    patchSectionWidget->setFixedWidth(fontheight);
     browserWidget->setFixedWidth(fontheight);
     controlsWidget->setFixedWidth(fontheight);
     compressorWidget->setFixedWidth(fontheight);
     equalizerWidget->setFixedWidth(fontheight);
     mixerstripWidget->setFixedWidth(fontheight);
+
+    _compressor_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
+    _equalizer_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
     
     /*
     show_compressor->setFixedWidth(fontheight);
@@ -942,6 +1136,7 @@ public:
 
     _comp_widget->update_gui();
 
+    show_patch->setChecked(plugin->show_patch_gui);
     show_browser->setChecked(plugin->show_browser_gui);
     show_controls->setChecked(plugin->show_controls_gui);
     show_equalizer->setChecked(plugin->show_equalizer_gui);
@@ -949,6 +1144,7 @@ public:
     show_mixer_strip->setChecked(plugin->show_mixer_strip_gui);
 
     update_mixer_strip(plugin->show_mixer_strip_gui);
+    update_patch_section_visibility();
 
     switch(plugin->pitch_type){
       case SPT_DISABLED:
@@ -1166,11 +1362,26 @@ private:
       QHBoxLayout *header_layout = _plugin_widget->horizontalLayout_2;
 
       // Move the instrument selection button (normally placed in the patch
-      // widget header) to the left of the instrument name in the plugin
-      // widget header, since the patch widget is hidden in Half/Full mode.
-      header_layout->insertWidget(header_layout->indexOf(_plugin_widget->info_button),
-                                  _patch_widget->select_instrument);
+      // section header) to the left edge of the plugin widget header, since
+      // the patch section is hidden in Half/Full mode. Use a fixed index so
+      // the order is idempotent when switching directly between Half and
+      // Full mode.
+      header_layout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+
+      // The instrument name input widget is normally placed in the patch
+      // section header as well. Move it next to the selection button so that
+      // the instrument name can still be seen and edited in Half/Full mode.
+      header_layout->insertWidget(1, _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // The plugin widget header is much wider than the patch section header,
+      // so limit the name input to the width of 32 characters.
+      {
+        constexpr int num_name_chars = 32;
+        const QFontMetrics fm(_patch_widget->name_widget->font());
+        _patch_widget->name_widget->setMaximumWidth(fm.horizontalAdvance('9') * num_name_chars + 10);
+      }
 
       const int pos = header_layout->indexOf(_plugin_widget->random100_button) + 1;
 
@@ -1219,9 +1430,19 @@ private:
     // outputs widget. (They become visible again when the outputs widget
     // was re-shown by the loop above.)
     {
-      // Move the instrument selection button back to the patch widget header.
-      _patch_widget->horizontalLayout->insertWidget(0, _patch_widget->select_instrument);
+      // Move the instrument selection button back to the patch section header.
+      patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+
+      // Move the instrument name input widget back to the patch section header.
+      _patch_widget->horizontalLayout->insertWidget(
+          _patch_widget->horizontalLayout->indexOf(_patch_widget->through_onoff),
+          _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // Remove the Half/Full mode width limitation. In normal mode the patch
+      // section header itself determines the width.
+      _patch_widget->name_widget->setMaximumWidth(QWIDGETSIZE_MAX);
 
       horizontalLayout_8->insertWidget(0, mute_button);
       horizontalLayout_8->insertWidget(1, solo_button);
@@ -1520,8 +1741,20 @@ public slots:
     const SoundPluginType *type = plugin->type;
     int effect_num = type->num_effects + EFFNUM_BROWSER_SHOW_GUI;
     PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
-    if(_sample_requester_widget!=NULL)
-      _sample_requester_widget->setVisible(val);
+    update_patch_section_visibility();
+  }
+
+  void on_show_patch_toggled(bool val){
+    if (_is_updating > 0)
+      return;
+    
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin==NULL) return;
+    
+    const SoundPluginType *type = plugin->type;
+    int effect_num = type->num_effects + EFFNUM_PATCH_SHOW_GUI;
+    PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
+    update_patch_section_visibility();
   }
 
   void on_show_controls_toggled(bool val){
@@ -1534,8 +1767,7 @@ public slots:
     const SoundPluginType *type = plugin->type;
     int effect_num = type->num_effects + EFFNUM_CONTROLS_SHOW_GUI;
     PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
-    _plugin_widget->setVisible(val);
-    spacer_holder->setVisible(!val);
+    update_patch_section_visibility();
   }
 
   void on_show_equalizer_toggled(bool val){
