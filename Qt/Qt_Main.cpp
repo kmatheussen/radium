@@ -3255,6 +3255,10 @@ protected:
 			window->message = "Program is shutting down";
 			window->message_duration_left = 0; // Don't let the regular timer remove the message.
 
+			// Also show the message in all status bars and prefix every visible
+			// window title with "Shutting down... - ".
+			GFX_ShowProgramIsShuttingDown();
+
 			// GL_create only builds the new painting data and queues it for the render thread.
 			// Render one frame afterwards and wait until that frame has been presented. Waiting
 			// for an actual presentation, instead of an arbitrary sleep, is required because the

@@ -46,6 +46,11 @@ extern LANGSPEC int64_t GFX_SetStatusBar(const char *title);
 extern LANGSPEC void GFX_RemoveStatusbarText(int64_t id);
 extern LANGSPEC void GFX_SetWindowTitle(struct Tracker_Windows *tvisual,const wchar_t *title);
 
+// Shows "Program is shutting down" in every status bar and prefixes the title of
+// every visible top-level window with "Shutting down... - ". Called when the
+// program is about to exit, after the user has confirmed that it should quit.
+extern LANGSPEC void GFX_ShowProgramIsShuttingDown(void);
+
 // Better to use these functions than to check tevent.keyswitch, since tevent.keyswitch is resetted when the mouse enters and leaves the window.
 extern LANGSPEC bool ControlPressed(void); // linux/windows: Ctrl, osx: Cmd
 extern LANGSPEC bool ShiftPressed(void);
