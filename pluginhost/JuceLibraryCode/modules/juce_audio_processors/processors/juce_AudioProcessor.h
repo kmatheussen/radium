@@ -72,6 +72,19 @@ protected:
     {
     }
 
+    /** Constructor for AudioProcessors which use layout maps, given as an array.
+
+        This is the same as the initializer_list constructor above, but it lets a
+        named array be passed directly. Note that the initializer_list constructor
+        can not be used for that since an array does not implicitly convert to
+        std::initializer_list.
+    */
+    template <size_t numLayouts>
+    AudioProcessor (const short (&channelLayoutList) [numLayouts][2])
+        : AudioProcessor (busesPropertiesFromLayoutArray (layoutListToArray (channelLayoutList)))
+    {
+    }
+
 public:
     //==============================================================================
     enum ProcessingPrecision
