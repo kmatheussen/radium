@@ -1938,13 +1938,8 @@ static int RT_get_audio_tail_length(const struct SoundPlugin *plugin){
     
     // "[return value]: tail size (for example the reverb time of a reverb plug-in); 0 is default (return 1 for 'no tail')"
 
-	int tail;
-	
 	int pos = CRASHREPORTER_set_plugin_name(plugin->type->name);
-	{
-		aeffect->dispatcher(aeffect, effGetTailSize,
-							0, 0, 0, 0);
-	}
+	int tail = aeffect->dispatcher(aeffect, effGetTailSize, 0, 0, 0, 0);
 	CRASHREPORTER_unset_plugin_name(pos);
     
     if (tail==0)
