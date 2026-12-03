@@ -845,8 +845,11 @@ $(QT_PCH): Qt/Qt_precompiled.hpp $(BUILD_DEPENDENCIES)
 	$(CCC) -MMD -MP -DNO_PRAGMA_ONCE -x c++-header $(QTOPT) -o $(QT_PCH) -c $<
 
 ifeq ($(OPTIMIZE_O3),)
+# Not an optimized build, so the -O3 files are compiled without -O3 and must
+# use the normal PCH (the -O3 PCH is not generated in this case).
 $(QT_PCH_O3): ;
 QT_PCH_O3_DEP =
+QT_PCH_INCLUDE_O3 = $(QT_PCH_INCLUDE)
 else
 $(QT_PCH_O3): Qt/Qt_precompiled.hpp $(BUILD_DEPENDENCIES)
 	$(CCC) -MMD -MP -DNO_PRAGMA_ONCE -x c++-header $(QTOPT) -O3 -o $(QT_PCH_O3) -c $<
