@@ -1,0 +1,37 @@
+Radium patch: make the LV2 plugin wrapper report an unknown tail length.
+
+LV2 has no extension for reporting a plugin's tail length, so
+LV2PluginInstance::getTailLengthSeconds() returned 0 and was marked "TODO". Radium uses
+the tail length as the auto-suspend delay, and 0 means "no tail", so every LV2 plugin was
+auto-suspended as soon as it had been silent for a single soundcard block. That can cut
+off e.g. a delay effect which is silent between its echoes.
+
+Fix: return -1, i.e. a negative value. JUCE documents a negative tail length as "infinite
+tail", but Radium only uses the sign to tell "the plugin did not report a tail length" from
+a real value: RT_get_audio_tail_length() in audio/Juce_plugins.cpp maps a negative value to
+Radium's "unable to report" value (-1), so Radium falls back to the user-configured
+auto-bypass delay (500ms by default) instead of assuming that the plugin has no tail.
+Positive infinity, which JUCE returns for e.g. VST3 plugins using Vst::kInfiniteTail, is
+mapped to "infinite tail", i.e. never auto-suspend.
+
+Note: the pluginhost build has no dependency tracking (DEPFLAGS in
+pluginhost/Builds/Linux/Makefile is empty when TARGET_ARCH contains more than one word), so
+the juce_audio_processors object has to be removed for a change in this file to be compiled.
+
+diff --git a/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp b/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+index b6745289e..64541656d 100644
+--- a/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
++++ b/pluginhost/JuceLibraryCode/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+@@ -4427,7 +4427,11 @@ public:
+             AudioPluginInstance::processBlockBypassed (audio, midi);
+     }
+ 
+-    double getTailLengthSeconds() const override { return {}; } // TODO
++    // LV2 has no mechanism for reporting the tail length, so return a negative value, which
++    // means that the tail length is unknown. Radium then uses its default tail length instead
++    // of assuming that the plugin has no tail. (Assuming no tail would make the plugin
++    // auto-suspend as soon as it stops producing sound, which can cut off e.g. a delay effect.)
++    double getTailLengthSeconds() const override { return -1; }
+ 
+     bool acceptsMidi() const override
+     {

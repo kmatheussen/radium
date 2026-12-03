@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <math.h>
 #include <string.h>
 
+#include <limits>
 #include <map>
 
 #define DONT_SET_USING_JUCE_NAMESPACE 1
@@ -1952,7 +1953,25 @@ static int RT_get_audio_tail_length(const struct SoundPlugin *plugin){
     
   } else {
 
-    return ceil(instance->getTailLengthSeconds()*MIXER_get_sample_rate()); // FIX: check if getTailLengthSeconds() can return infinite.
+    // See the return value convention documented for RT_get_audio_tail_length in SoundPlugin.h.
+    double tail_seconds = instance->getTailLengthSeconds();
+
+    if (isinf(tail_seconds))
+      return -2; // i.e. infinite tail. Never auto-suspend.
+
+    // A negative value means that the plugin was not able to report the tail length.
+    // (e.g. LV2, which has no mechanism for reporting it)
+    if (isnan(tail_seconds) || tail_seconds < 0)
+      return -1; // i.e. unable to report. Use the default tail length instead.
+
+    double tail_frames = ceil(tail_seconds*MIXER_get_sample_rate());
+
+    // Avoid undefined behavior in the double -> int conversion if a plugin reports
+    // an absurdly long, but finite, tail.
+    if (tail_frames > std::numeric_limits<int>::max())
+      return std::numeric_limits<int>::max();
+
+    return tail_frames;
     
   }
 }
