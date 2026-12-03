@@ -3926,7 +3926,7 @@ void PLUGIN_show_info_window(const SoundPluginType *type, SoundPlugin *plugin, i
     }
 
     info += "Latency: " + QString::number(latency*1000/MIXER_get_sample_rate()) + ls;
-    info += "Audio tail: " + (tail < 0 ? "undefined" : QString::number(tail*1000.0/MIXER_get_sample_rate()) + "ms") + ls;
+    info += "Audio tail: " + (tail < -1 ? "infinite" : tail < 0 ? "undefined" : QString::number(tail*1000.0/MIXER_get_sample_rate()) + "ms") + ls;
 
     double time_since_last_activity = MIXER_get_last_used_time() - ATOMIC_GET_RELAXED(plugin->_RT_time_of_last_activity);
     info += "Last activity: " + QString::number(time_since_last_activity*1000.0/MIXER_get_sample_rate()) + "ms ago" + ls;
