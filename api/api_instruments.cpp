@@ -4405,6 +4405,8 @@ void setWideInstrumentStrip(instrument_t instrument_id, bool is_wide){
 
   patch->wide_mixer_strip=is_wide;
 
+  MW_update_mixer_strip_width_buttons();
+
   RT_schedule_mixer_strips_remake(instrument_id);
 }
 
