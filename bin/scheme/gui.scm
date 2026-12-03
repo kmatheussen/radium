@@ -874,11 +874,15 @@
     (if (string-ends-with? text ".svg")
         (let ()
           (define b 2)
-          (<gui> :draw-svg gui
-                 (<ra> :append-file-paths
-                       (<ra> :get-program-path)
-                       (<ra> :get-path text))
-                 (+ x1 b) (+ y1 b) (- x2 b) (- y2 b))
+          (define (draw-svg)
+            (<gui> :draw-svg gui
+                   (<ra> :append-file-paths
+                         (<ra> :get-program-path)
+                         (<ra> :get-path text))
+                   (+ x1 b) (+ y1 b) (- x2 b) (- y2 b)))
+          (if is-enabled
+              (draw-svg)
+              (ra:gui_do-alpha gui 0.35 draw-svg))
           #t)
         (let ()
           (define text-len (<ra> :get-string-length text))
