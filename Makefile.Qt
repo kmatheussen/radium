@@ -815,24 +815,47 @@ OBJECT_DEPENDENCIES = $(BUILD_DEPENDENCIES)
 #
 QT_PCH = Qt/Qt_precompiled.hpp.gch
 
+# A few files are compiled with -O3 (see OPTIMIZE_O3/CPUOPT) while the normal PCH
+# is built with the optimization flags in buildtype.opt (normally -O2). clang
+# refuses to load a PCH that was built with a different optimization level, so
+# those files use this extra, -O3 optimized, PCH instead.
+QT_PCH_O3 = Qt/Qt_precompiled_o3.hpp.gch
+
 ifdef USING_CLANG
 ifneq ($(strip $(UNIVERSAL)),)
 	QT_PCH_INCLUDE = -include Qt/Qt_precompiled.hpp
+	QT_PCH_INCLUDE_O3 = -include Qt/Qt_precompiled.hpp
 else
 	QT_PCH_INCLUDE = -include-pch $(QT_PCH)
+	QT_PCH_INCLUDE_O3 = -include-pch $(QT_PCH_O3)
 endif
+endif
+
+ifndef QT_PCH_INCLUDE_O3
+	QT_PCH_INCLUDE_O3 = $(QT_PCH_INCLUDE)
 endif
 
 # Note: Precompiled headers can not be used when building universal binaries
 # since clang does not support multiple -arch options when generating PCH files.
 ifneq ($(strip $(UNIVERSAL)),)
 $(QT_PCH): ;
+$(QT_PCH_O3): ;
 else
 $(QT_PCH): Qt/Qt_precompiled.hpp $(BUILD_DEPENDENCIES)
 	$(CCC) -MMD -MP -DNO_PRAGMA_ONCE -x c++-header $(QTOPT) -o $(QT_PCH) -c $<
+
+ifeq ($(OPTIMIZE_O3),)
+$(QT_PCH_O3): ;
+QT_PCH_O3_DEP =
+else
+$(QT_PCH_O3): Qt/Qt_precompiled.hpp $(BUILD_DEPENDENCIES)
+	$(CCC) -MMD -MP -DNO_PRAGMA_ONCE -x c++-header $(QTOPT) -O3 -o $(QT_PCH_O3) -c $<
+QT_PCH_O3_DEP = $(QT_PCH_O3)
+endif
 endif
 
 -include Qt/Qt_precompiled.hpp.d
+-include Qt/Qt_precompiled_o3.hpp.d
 
 
 
@@ -2432,8 +2455,8 @@ $(T)Sine_plugin.o: audio/Sine_plugin.c
 $(T)Bus_plugins.o: audio/Bus_plugins.cpp $(QT_PCH)
 	$(CCC2) audio/Bus_plugins.cpp $(QTOPT) $(QT_PCH_INCLUDE)
 
-$(T)Timeskew_plugin.o: audio/Timeskew_plugin.cpp audio/SmoothDelay.hpp $(QT_PCH)
-	$(CCC2) audio/Timeskew_plugin.cpp $(QTOPT) $(QT_PCH_INCLUDE) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) $(MAYBE_OMIT_FRAME_POINTERS) # $(CPUOPT)
+$(T)Timeskew_plugin.o: audio/Timeskew_plugin.cpp audio/SmoothDelay.hpp $(QT_PCH) $(QT_PCH_O3_DEP)
+	$(CCC2) audio/Timeskew_plugin.cpp $(QTOPT) $(QT_PCH_INCLUDE_O3) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) $(MAYBE_OMIT_FRAME_POINTERS) # $(CPUOPT)
 
 $(T)Patchbay_plugin.o: audio/Patchbay_plugin.cpp $(QT_PCH)
 	$(CCC2) audio/Patchbay_plugin.cpp $(QTOPT) $(QT_PCH_INCLUDE)
@@ -2447,8 +2470,8 @@ $(T)VST_plugins.o: audio/VST_plugins.cpp $(P)Qt_vst_paths_widget.h $(QT_PCH)
 $(T)Ladspa_plugins.o: audio/Ladspa_plugins.cpp $(QT_PCH)
 	$(CCC2) audio/Ladspa_plugins.cpp $(QTOPT) $(QT_PCH_INCLUDE) $(LRDFOPT)
 
-$(T)Sampler_plugin.o: audio/Sampler_plugin.cpp audio/Sampler_plugin_wav_parse.c audio/Sampler_plugin_xi_load.c audio/Sampler_plugin_sf2_load.c audio/SoundFonts_proc.h audio/Peaks.hpp audio/SampleRecorder_proc.h common/OS_string_proc.h audio/Granulator.hpp  audio/GranResampler.hpp audio/Fade.hpp $(QT_PCH)
-	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE) audio/Sampler_plugin.cpp $(SNDFILEOPT) $(SAMPLERATEOPT) $(OPTIMIZE_O3) $(NO_ANALYZER) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) #  $(CPUOPT) 
+$(T)Sampler_plugin.o: audio/Sampler_plugin.cpp audio/Sampler_plugin_wav_parse.c audio/Sampler_plugin_xi_load.c audio/Sampler_plugin_sf2_load.c audio/SoundFonts_proc.h audio/Peaks.hpp audio/SampleRecorder_proc.h common/OS_string_proc.h audio/Granulator.hpp  audio/GranResampler.hpp audio/Fade.hpp $(QT_PCH) $(QT_PCH_O3_DEP)
+	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE_O3) audio/Sampler_plugin.cpp $(SNDFILEOPT) $(SAMPLERATEOPT) $(OPTIMIZE_O3) $(NO_ANALYZER) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) #  $(CPUOPT) 
 
 $(T)SampleRecorder.o: audio/SampleRecorder.cpp audio/SampleRecorder_proc.h common/OS_string_proc.h $(QT_PCH)
 	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE) audio/SampleRecorder.cpp $(SNDFILEOPT) $(BOOST_INCLUDE) 
@@ -2456,8 +2479,8 @@ $(T)SampleRecorder.o: audio/SampleRecorder.cpp audio/SampleRecorder_proc.h commo
 $(T)SampleReader.o: audio/SampleReader.cpp audio/SampleReader_proc.h $(QT_PCH)
 	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE) audio/SampleReader.cpp $(SNDFILEOPT) $(BOOST_INCLUDE) 
 
-$(T)Seqtrack_plugin.o: audio/Seqtrack_plugin.cpp audio/SampleReader_proc.h audio/GranResampler.hpp audio/Granulator.hpp common/Random.hpp audio/Peaks.hpp audio/SampleRecorder_proc.h common/seqblock_automation_proc.h audio/Fade.hpp $(QT_PCH)
-	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE) audio/Seqtrack_plugin.cpp $(SNDFILEOPT) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) # $(CPUOPT) 
+$(T)Seqtrack_plugin.o: audio/Seqtrack_plugin.cpp audio/SampleReader_proc.h audio/GranResampler.hpp audio/Granulator.hpp common/Random.hpp audio/Peaks.hpp audio/SampleRecorder_proc.h common/seqblock_automation_proc.h audio/Fade.hpp $(QT_PCH) $(QT_PCH_O3_DEP)
+	$(CCC2) $(QTOPT) $(QT_PCH_INCLUDE_O3) audio/Seqtrack_plugin.cpp $(SNDFILEOPT) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) # $(CPUOPT) 
 
 $(T)FluidSynth_plugin.o: audio/FluidSynth_plugin.cpp
 	$(CCC2) $(CPPOPT) $(CPUOPT) audio/FluidSynth_plugin.cpp #-Wno-gnu-designator
@@ -2849,9 +2872,9 @@ audio/faust_system_highshelf.cpp: audio/system_highshelf.dsp $(FAUST_DEPENDENCIE
 #audio/faust-examples/faust-stk/flute.cpp: audio/faust-examples/faust-stk/flute.dsp
 #	cd audio/faust-examples/faust-stk && $(FAUST) $(FAUST_BIN_OPTS) -cn my_dsp flute.dsp -o flute.cpp
 
-$(T)SoundProducer.o: audio/SoundProducer.cpp audio/SoundProducer_proc.h audio/fade_envelopes.h audio/MultiCore.cpp audio/monotonic_timer.c common/sema.h common/Semaphores.hpp common/QueueStack.hpp audio/SmoothDelay.hpp common/Vector.hpp common/spinlock.h audio/CpuUsage.hpp audio/AudioBuffer.hpp audio/AudioMeterPeaks_proc.h common/threading.h $(QT_PCH)
+$(T)SoundProducer.o: audio/SoundProducer.cpp audio/SoundProducer_proc.h audio/fade_envelopes.h audio/MultiCore.cpp audio/monotonic_timer.c common/sema.h common/Semaphores.hpp common/QueueStack.hpp audio/SmoothDelay.hpp common/Vector.hpp common/spinlock.h audio/CpuUsage.hpp audio/AudioBuffer.hpp audio/AudioMeterPeaks_proc.h common/threading.h $(QT_PCH) $(QT_PCH_O3_DEP)
 	$(MOC) audio/MultiCore.cpp >audio/mMultiCore.cpp
-	$(CCC2) audio/SoundProducer.cpp $(JACKOPT) $(QTOPT) $(QT_PCH_INCLUDE) $(OPTIMIZE_O3) $(CPUOPT) $(NO_ANALYZER_MALLOC_LEAK) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) # -O3 # 
+	$(CCC2) audio/SoundProducer.cpp $(JACKOPT) $(QTOPT) $(QT_PCH_INCLUDE_O3) $(OPTIMIZE_O3) $(CPUOPT) $(NO_ANALYZER_MALLOC_LEAK) $(BOOST_INCLUDE) $(MAYBE_OMIT_FRAME_POINTERS) # -O3 # 
 #-fno-tree-vectorize # tree-vectorize makes radium crash on windows 8 with gcc 4.7.2
 
 #-finline-functions -funswitch-loops -fvect-cost-model -fipa-cp-clone  -fpredictive-commoning -fgcse-after-reload
@@ -2867,8 +2890,8 @@ $(T)AudioBuffer.o: audio/AudioBuffer.cpp audio/AudioBuffer.hpp
 $(T)SoundPluginRegistry.o: audio/SoundPluginRegistry.cpp audio/SoundPluginRegistry_proc.h common/Vector.hpp $(QT_PCH)
 	$(CCC2) audio/SoundPluginRegistry.cpp  $(QTOPT) $(QT_PCH_INCLUDE)
 
-$(T)SoundPlugin.o: audio/SoundPlugin.cpp audio/SoundPlugin.h audio/SoundPlugin_proc.h audio/SmoothDelay.hpp midi/midi_i_input_proc.h Qt/helpers.h $(T)Sine_plugin.o mixergui/QM_chip.h $(QT_PCH) # we add Sine_plugin.o here to make sure it is up to date. $(QT_PCH)
-	$(CCC2) audio/SoundPlugin.cpp $(QTOPT) $(QT_PCH_INCLUDE) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) -DRADIUM_VERSION=\"$(RADIUM_VERSION)\" $(BOOST_INCLUDE)  $(MAYBE_OMIT_FRAME_POINTERS)
+$(T)SoundPlugin.o: audio/SoundPlugin.cpp audio/SoundPlugin.h audio/SoundPlugin_proc.h audio/SmoothDelay.hpp midi/midi_i_input_proc.h Qt/helpers.h $(T)Sine_plugin.o mixergui/QM_chip.h $(QT_PCH) $(QT_PCH_O3_DEP) # we add Sine_plugin.o here to make sure it is up to date. $(QT_PCH)
+	$(CCC2) audio/SoundPlugin.cpp $(QTOPT) $(QT_PCH_INCLUDE_O3) $(OPTIMIZE_O3) $(NO_ANALYZER_MALLOC_LEAK) -DRADIUM_VERSION=\"$(RADIUM_VERSION)\" $(BOOST_INCLUDE)  $(MAYBE_OMIT_FRAME_POINTERS)
 ### $(CPUOPT)
 
 $(T)AudioMeterPeaks.o: audio/SoundPlugin.h audio/AudioMeterPeaks.cpp $(QT_PCH)
@@ -2880,8 +2903,8 @@ $(T)Peaks.o: audio/Peaks.cpp audio/Peaks.hpp $(QT_PCH)
 $(T)Fade.o: audio/Fade.cpp audio/Fade.hpp
 	$(CCC2) audio/Fade.cpp $(CPPOPT) -ffast-math $(MAYBE_OMIT_FRAME_POINTERS)
 
-$(T)Mixer.o: audio/Mixer.cpp audio/SoundProducer_proc.h Qt/helpers.h audio/SampleRecorder_proc.h audio/CpuUsage.hpp weakjack/weak_libjack.h $(QT_PCH)
-	$(CCC2) audio/Mixer.cpp  $(JACKOPT) $(QTOPT) $(QT_PCH_INCLUDE)  $(CPUOPT) -Wno-null-dereference $(NO_ANALYZER_MALLOC_LEAK)
+$(T)Mixer.o: audio/Mixer.cpp audio/SoundProducer_proc.h Qt/helpers.h audio/SampleRecorder_proc.h audio/CpuUsage.hpp weakjack/weak_libjack.h $(QT_PCH) $(QT_PCH_O3_DEP)
+	$(CCC2) audio/Mixer.cpp  $(JACKOPT) $(QTOPT) $(QT_PCH_INCLUDE_O3)  $(CPUOPT) -Wno-null-dereference $(NO_ANALYZER_MALLOC_LEAK)
 
 $(T)get_windows_commandlines.o: audio/get_windows_commandlines.c
 	$(CC2) audio/get_windows_commandlines.c $(OPT)
