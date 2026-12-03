@@ -134,9 +134,10 @@ struct Array2D{
 	
 private:
   
-	T **_elements;
-	const int _num_elements1;
-	const int _num_elements2;
+	// Must be initialized here: R_ASSERT_RETURN_IF_FALSE in the constructor below can return before _elements is assigned.
+	T **_elements = NULL;
+	const int _num_elements1 = 0;
+	const int _num_elements2 = 0;
 
 public:
   
@@ -158,10 +159,12 @@ public:
   
 	~Array2D()
 	{
-		for(int i = 0 ; i < _num_elements1 ; i++)
-			V_free(_elements[i]);
-    
-		V_free(_elements);
+		if (_elements != NULL) {
+			for(int i = 0 ; i < _num_elements1 ; i++)
+				V_free(_elements[i]);
+
+			V_free(_elements);
+		}
 	}
 
 	T *operator[](int i) const
