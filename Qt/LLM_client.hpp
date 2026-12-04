@@ -102,6 +102,16 @@ static inline bool is_deepseek(const LLMConfig &config)
 	return config.base_url.contains("deepseek", Qt::CaseInsensitive);
 }
 
+// True when the request goes to an Ollama server. Ollama's
+// OpenAI-compatible endpoint supports response_format (JSON mode), unlike
+// the DeepSeek-only "thinking" fields above.
+static inline bool is_ollama(const LLMConfig &config)
+{
+	const QUrl url(config.base_url);
+	return url.port() == 11434
+	    || url.host().contains("ollama", Qt::CaseInsensitive);
+}
+
 // True when the model is an OpenAI reasoning model (gpt-5 / o-series).
 // These models reject "max_tokens" (they require "max_completion_tokens")
 // and take a "reasoning" parameter instead of DeepSeek's "thinking" fields.
@@ -4466,9 +4476,10 @@ static inline void send_request_once(const LLMConfig &config,
 
 	// Callers that parse the reply as JSON (the effect tuner) ask for a JSON
 	// object up front, so a chatty model cannot wrap the object in prose.
-	// Only sent to providers known to accept it; the llm.conf parameter rules
-	// below can add or remove it for any other provider.
-	if (json_mode && (is_deepseek(config) || is_openai_reasoning_model(config)))
+	// Only sent to providers known to accept it (DeepSeek, OpenAI reasoning
+	// models, and Ollama); the llm.conf parameter rules below can add or
+	// remove it for any other provider.
+	if (json_mode && (is_deepseek(config) || is_openai_reasoning_model(config) || is_ollama(config)))
 	  body["response_format"] = QJsonObject{{QStringLiteral("type"), QStringLiteral("json_object")}};
 
 	// Apply the user's llm.conf parameter rules (removals and additions,

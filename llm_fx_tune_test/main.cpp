@@ -2598,6 +2598,49 @@ static void test_plugins(void)
 	}
 }
 
+static void test_parse_plus_signed_numbers(void)
+{
+	printf("parse plus-signed numbers:\n");
+
+	const QVector<FxParamState> states = make_states();
+
+	// The reply from ~/.radium/llm.log 2026-12-14T14:13:54: "+" is not a
+	// valid JSON number sign, but the rest of the reply is usable.
+	const FxParseResult result = parse_fx_response(
+	  R"({"changes":[{"name":"System Eq2 F.","value":1200},{"name":"System Eq2 L.","value":+3.00},{"name":"System Eq2 On/Off","value":+1}],"explanation":"More top end."})",
+	  states);
+
+	check(result.ok, "plus-signed numbers are repaired, not rejected");
+	check(result.changes.size() == 3, "all three changes survive");
+	const FxChange *gain = find_change(result.changes, "System Eq2 L.");
+	check(gain != NULL && std::fabs(gain->value - 3.0) < 0.001, "+3.00 becomes 3.00");
+	const FxChange *onoff = find_change(result.changes, "System Eq2 On/Off");
+	check(onoff != NULL && std::fabs(onoff->value - 1.0) < 0.001, "+1 becomes 1");
+	check(result.repairs.size() >= 1, "the repair is reported");
+
+	// A '+' inside a string, in a key, or in front of something other than a
+	// digit is not a number position and must not be rewritten.
+	const FxParseResult string_plus = parse_fx_response(
+	  R"({"changes":[{"name":"System Eq1 L.","value":+2}],"explanation":"Set it to +2 dB."})",
+	  states);
+	check(string_plus.ok, "a plus inside a string does not break the repair");
+	check(string_plus.explanation == "Set it to +2 dB.", "a plus inside a string is left untouched");
+
+	{
+		const FxParseResult still_broken = parse_fx_response(
+		  R"({"changes":[{"name":"System Eq1 L.","value":+loud}]})", states);
+		check(!still_broken.ok, "'+' in front of a non-number is still a parse error");
+	}
+
+	{
+		// "ask" is a string field: a repaired number there is rejected by the
+		// type check instead of being silently accepted.
+		const FxParseResult wrong_field = parse_fx_response(
+		  R"({"changes":[],"ask":+3})", states);
+		check(!wrong_field.ok, "a repaired number in a string field is still rejected");
+	}
+}
+
 static void test_parse_errors(void)
 {
 	printf("parse errors:\n");
@@ -2780,6 +2823,7 @@ int main(int argc, char **argv)
 	test_ask();
 	test_modulations();
 	test_plugins();
+	test_parse_plus_signed_numbers();
 	test_parse_errors();
 	test_band_enable();
 	test_summarize();

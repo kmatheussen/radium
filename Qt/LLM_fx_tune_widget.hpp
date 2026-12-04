@@ -240,6 +240,17 @@ public:
 		_cancel_button->setEnabled(false);
 		controls_layout->addWidget(_cancel_button);
 
+		// Approximate cost of the whole Radium LLM session, right-aligned next
+		// to Cancel. Six monospaced characters leave room for values such as
+		// "$0.001"; the exact value is in the tooltip.
+		_cost_label = new QLabel(frame);
+		_cost_label->setFont(answer_font);
+		_cost_label->setMargin(0);
+		_cost_label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+		update_cost_label_width();
+		refresh_cost_label();
+		controls_layout->addWidget(_cost_label);
+
 		frame_layout->addWidget(_controls_widget);
 
 		QObject::connect(_tune_button, &QPushButton::clicked, [this](){ submit_prompt(); });
@@ -306,9 +317,11 @@ protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
-		// Make the effective LLM selection visible as soon as the terminal is
-		// opened, not only after the first prompt or menu interaction.
+		// Make the effective LLM selection and the session cost visible as soon
+		// as the terminal is opened, not only after the first prompt or menu
+		// interaction.
 		refresh_llm_status();
+		refresh_cost_label();
 		if (measurement_active_callback)
 		  measurement_active_callback(true);
 
@@ -447,6 +460,7 @@ protected:
 		{
 			if (_transcript != NULL)
 				_transcript->setFixedHeight(terminal_output_height());
+			update_cost_label_width();
 			update_control_row_heights();
 		}
 
@@ -566,6 +580,67 @@ private:
 		     + 2;
 	}
 
+	// Makes the label exactly six monospaced characters wide. The font
+	// metrics, not a hardcoded pixel width, keep it correct when the fixed
+	// font changes.
+	void update_cost_label_width(void)
+	{
+		if (_cost_label == NULL)
+			return;
+
+		const QFontMetrics fm(_cost_label->font());
+		_cost_label->setFixedWidth(fm.horizontalAdvance(QString(6, '0'))
+		                           + _cost_label->margin() * 2
+		                           + _cost_label->frameWidth() * 2
+		                           + 2);
+	}
+
+	// Formats the cost so that it fits in the six-character label; the label
+	// shows an approximation, while the tooltip keeps the more precise value.
+	static QString format_session_cost(double dollars)
+	{
+		if (!(dollars > 0.0))
+			dollars = 0.0;
+
+		// Use as many decimals as fit. This also handles rounding across a
+		// power of ten (9.9999 -> "$10.00", not "$10.000").
+		if (dollars < 100000.0)
+		{
+			for (int decimals = 3; decimals >= 0; decimals--)
+			{
+				const QString text = QString("$%1").arg(dollars, 0, 'f', decimals);
+				if (text.size() <= 6)
+					return text;
+			}
+		}
+
+		if (dollars < 1000000.0)
+			return QString("$%1k").arg(dollars / 1000.0, 0, 'f', 0);
+		return QString("$%1M").arg(dollars / 1000000.0, 0, 'f', 0);
+	}
+
+	void refresh_cost_label(void)
+	{
+		if (_cost_label == NULL)
+			return;
+
+		// Like the Faust Dev 2 status box, only show an amount while token
+		// prices are known; there is no meaningful number without them.
+		if (!radium::llm::llm_prices_available())
+		{
+			_cost_label->clear();
+			_cost_label->setToolTip("LLM cost this session is unknown (token prices are not available)");
+			_cost_label->setVisible(false);
+			return;
+		}
+
+		const double cost = radium::llm::llm_session_cost();
+		_cost_label->setText(format_session_cost(cost));
+		_cost_label->setToolTip(QString("Approximate cost of all LLM requests in this Radium session (%1)")
+		                        .arg(radium::llm::llm_format_dollars(cost)));
+		_cost_label->setVisible(true);
+	}
+
 	// Every widget in the prompt and confirmation rows must have the same
 	// top and bottom. Qt's frameless QLineEdit and the QToolButton-based menu
 	// button get a smaller height hint than a QPushButton, so the tallest hint
@@ -578,6 +653,7 @@ private:
 			_prompt_edit,
 			_tune_button,
 			_cancel_button,
+			_cost_label,
 			_menu_button,
 			_confirm_yes_button,
 			_confirm_no_button,
@@ -629,6 +705,7 @@ private:
 	{
 		if (!text.isEmpty())
 			append_terminal_text(text, _status_format);
+		refresh_cost_label();
 	}
 
 	void show_error(const QString &message)
@@ -640,6 +717,7 @@ private:
 	{
 		_busy = busy;
 		update_controls();
+		refresh_cost_label();
 
 		// Disabling the prompt while a request runs makes it lose keyboard
 		// focus. Give it back when the reply has arrived, so the user can
@@ -672,7 +750,6 @@ private:
 
 		update_tune_button();
 		_prompt_edit->setEnabled(!_busy);
-		_menu_button->setEnabled(!_busy);
 		_cancel_button->setEnabled(_busy);
 
 		if (pending) {
@@ -789,6 +866,7 @@ private:
 	FocusSnifferQLineEdit *_prompt_edit = NULL;
 	QPushButton *_tune_button = NULL;
 	QPushButton *_cancel_button = NULL;
+	QLabel *_cost_label = NULL;
 	QPushButton *_confirm_yes_button = NULL;
 	QPushButton *_confirm_no_button = NULL;
 

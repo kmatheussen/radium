@@ -2084,6 +2084,7 @@ struct FxParseResult
 	QString ask; // a clarifying question for the user (only set when nothing is changed)
 	QString answer; // an answer to a question the user asked (no changes are made)
 	QStringList warnings;
+	QStringList repairs; // tolerated JSON syntax repairs (the reply is still used)
 };
 
 // Parses one "add_plugins"/"remove_plugins" array and validates the entries
@@ -2296,10 +2297,73 @@ static inline QString fx_interpolate_display(const QString &display, float old_s
 	return display.left(start) + new_number + display.mid(end);
 }
 
+// Some models write JSON numbers with a leading plus ("value": +3.00). JSON
+// only allows '-' as a number sign, so QJsonDocument rejects the whole reply
+// with "illegal number" and every change in it is lost (~/.radium/llm.log
+// 2026-12-14T14:13:54). Drop such a '+' and let the caller report it.
+//
+// Only a '+' that sits in a JSON value position (outside a string, right after
+// ':' or '[' or ',') and directly in front of a digit is touched: that is the
+// only way a '+' can start a number, so no key, string literal or other text
+// can be rewritten. A '+' anywhere else is left alone, so QJsonDocument still
+// rejects a reply that is broken in some other way.
+static inline int fx_drop_json_plus_signs(QString &text)
+{
+	QString out;
+	out.reserve(text.size());
+
+	bool in_string = false;
+	bool escaped = false;
+	QChar previous; // last non-space character outside strings
+	int dropped = 0;
+
+	for (int i = 0; i < text.size(); i++)
+	{
+		const QChar c = text.at(i);
+
+		if (in_string)
+		{
+			out += c;
+			if (escaped)
+				escaped = false;
+			else if (c == '\\')
+				escaped = true;
+			else if (c == '"')
+				in_string = false;
+			continue;
+		}
+
+		if (c == '"')
+		{
+			in_string = true;
+			out += c;
+			previous = c;
+			continue;
+		}
+
+		const bool value_position = previous == ':' || previous == '[' || previous == ',';
+		const bool before_digit = i + 1 < text.size()
+		                          && text.at(i + 1) >= QChar('0') && text.at(i + 1) <= QChar('9');
+		if (c == '+' && value_position && before_digit)
+		{
+			dropped++;
+			continue;
+		}
+
+		out += c;
+		if (!c.isSpace())
+			previous = c;
+	}
+
+	text = out;
+	return dropped;
+}
+
 // Parses and validates an LLM reply. Unknown names and non-numeric values are
 // dropped; out-of-range values are clamped and reported in 'warnings'. System
 // effect values are native, while instrument plugin controls are normalized.
 // Plugins must be in the supplied catalogs; unknown plugins are dropped.
+// Tolerated JSON syntax problems are reported in 'repairs'.
 static inline FxParseResult parse_fx_response(const QString &raw,
                                               const QVector<FxParamState> &states,
                                               const QVector<FxPlugin> &plugins,
@@ -2317,8 +2381,13 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		return result;
 	}
 
+	QString object_text = text.mid(start, end - start + 1);
+	const int dropped_plus_signs = fx_drop_json_plus_signs(object_text);
+	if (dropped_plus_signs > 0)
+		result.repairs.append(QString("Removed %1 leading '+' from a JSON number.").arg(dropped_plus_signs));
+
 	QJsonParseError parse_error;
-	const QJsonDocument doc = QJsonDocument::fromJson(text.mid(start, end - start + 1).toUtf8(), &parse_error);
+	const QJsonDocument doc = QJsonDocument::fromJson(object_text.toUtf8(), &parse_error);
 	if (doc.isNull() || !doc.isObject())
 	{
 		result.error = "Invalid JSON: " + parse_error.errorString();
@@ -2382,6 +2451,16 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 	if (!switch_to_value.isUndefined() && !switch_to_value.isNull() && !switch_to_value.isString())
 	{
 		result.error = "'switch_to' is not a string.";
+		return result;
+	}
+	if (!ask_value.isUndefined() && !ask_value.isNull() && !ask_value.isString())
+	{
+		result.error = "'ask' is not a string.";
+		return result;
+	}
+	if (!answer_value.isUndefined() && !answer_value.isNull() && !answer_value.isString())
+	{
+		result.error = "'answer' is not a string.";
 		return result;
 	}
 
@@ -3235,6 +3314,7 @@ public:
 		if (!_last_created_instrument.isEmpty())
 			_user_message += "\nRecently created instrument: \"" + _last_created_instrument + "\". If the user asks to switch to that instrument, use this exact name with \"switch_to\".\n";
 		_repair_attempted = false;
+		_repair_error.clear();
 		request(_user_message, false);
 	}
 
@@ -3293,9 +3373,11 @@ private:
 
 			FxParseResult parsed = parse_fx_response(result_or_error, _states, _plugins, _inserted_plugins, _instrument);
 
-			// Everything the parser had to drop or clamp is invisible
+			// Everything the parser had to drop, clamp or repair is invisible
 			// otherwise (a silently ignored control name looks exactly
 			// like a successful change), so log it.
+			if (!parsed.repairs.isEmpty())
+				llm_log_note("parse repairs:\n- " + parsed.repairs.join("\n- "));
 			if (!parsed.warnings.isEmpty())
 				llm_log_note("parse warnings:\n- " + parsed.warnings.join("\n- "));
 
@@ -3303,12 +3385,25 @@ private:
 			          {
 				          if (!is_repair && !_repair_attempted)
 				          {
-					          // One repair round: ask for a single valid JSON object.
+					          // One repair round: ask for a single valid JSON object. The
+					          // reply that failed and a hint about the error are included,
+					          // because otherwise a small model only sees the error text,
+					          // cannot tell what it did wrong, and echoes the error back as
+					          // its "explanation" (~/.radium/llm.log 2026-12-14T14:15:03).
 					          _repair_attempted = true;
+					          _repair_error = parsed.error;
+					          QString snippet = result_or_error.trimmed();
+					          const int max_snippet = 600;
+					          if (snippet.size() > max_snippet)
+						          snippet = snippet.left(max_snippet) + "...";
+					          QString hint;
+					          if (parsed.error.endsWith("illegal number"))
+						          hint = "A JSON number must not start with '+' (write 3.00, not +3.00). ";
 					          request(QString("Your previous reply could not be parsed: %1\n\n"
-					                          "Reply with ONLY a single valid JSON object using the schema "
+					                          "Previous reply:\n%2\n\n"
+					                          "%3Reply with ONLY a single valid JSON object using the schema "
 					                          "{\"changes\":[{\"name\":\"...\",\"value\":0}],\"instrument_changes\":[{\"name\":\"...\",\"value\":0.5}],\"add_plugins\":[{\"name\":\"...\",\"type\":\"...\"}],"
-					                          "\"remove_plugins\":[{\"name\":\"...\",\"type\":\"...\"}],\"create_faust\":\"...\",\"switch_to\":\"...\",\"explanation\":\"...\"} and nothing else.").arg(parsed.error),
+					                          "\"remove_plugins\":[{\"name\":\"...\",\"type\":\"...\"}],\"create_faust\":\"...\",\"switch_to\":\"...\",\"explanation\":\"...\"} and nothing else.").arg(parsed.error, snippet, hint),
 					                  true);
 					          return;
 				          }
@@ -3336,6 +3431,21 @@ private:
 				_applied_summary = fx_applied_summary(parsed, _states);
 				remember_turn(_request, result_or_error, _applied_summary,
 				              fx_measurement_summary(_instrument.measurement));
+
+				// The repair round exists to rewrite the action of a reply that
+				// could not be parsed, so it must contain that action. A model
+				// that only echoes the error text produces a valid but empty
+				// object; reporting that as a successful reply hides the real
+				// failure and shows the error text as the explanation.
+				if (is_repair && parsed.answer.isEmpty() && parsed.ask.isEmpty())
+				{
+					llm_log_note("repair reply contained no action:\n" + result_or_error);
+					if (_host.show_error)
+						_host.show_error(_repair_error.isEmpty()
+						                 ? QString("Could not read the LLM reply: the second reply contained no changes.")
+						                 : QString("Could not read the LLM reply:\n" + _repair_error));
+					return;
+				}
 
 				if (!parsed.answer.isEmpty())
 				{
@@ -3495,6 +3605,7 @@ private:
 	QString _user_message;
 	bool _busy = false;
 	bool _repair_attempted = false;
+	QString _repair_error; // why the first reply could not be parsed
 };
 
 } // namespace llm
