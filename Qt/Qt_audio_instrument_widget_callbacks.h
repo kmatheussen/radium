@@ -39,7 +39,7 @@ class Audio_instrument_wigdet;
 static Pd_Plugin_widget *AUDIOWIDGET_get_pd_plugin_widget(Audio_instrument_widget *audio_instrument_widget);
 */
 
-#include "Qt_audio_instrument_widget.h"
+#include "uQt_audio_instrument_widget.h"
 
 #include "Qt_instruments_proc.h"
 

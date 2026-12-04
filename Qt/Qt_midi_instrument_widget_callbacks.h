@@ -18,7 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #pragma once
 
 
-#include "Qt_midi_instrument_widget.h"
+#include "uQt_midi_instrument_widget.h"
 
 class MIDI_instrument_widget : public QWidget, public Ui::MIDI_instrument_widget{
   Q_OBJECT;

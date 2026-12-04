@@ -42,9 +42,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "Qt_instruments_proc.h"
 
-#include "Qt_audio_instrument_widget.h"
+#include "uQt_audio_instrument_widget.h"
 
-#include "Qt_bottom_bar_widget.h"
+#include "uQt_bottom_bar_widget.h"
 
 #include "Qt_bottom_bar_widget_proc.h"
 

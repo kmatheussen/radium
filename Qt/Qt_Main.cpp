@@ -147,7 +147,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_Fonts_proc.h"
 
 #include "Timer.hpp"
-#include "mTimer.hpp"
+#include "mQt_Timer.hpp"
 
 #include "../common/eventreciever_proc.h"
 #include "../common/control_proc.h"
@@ -6162,5 +6162,5 @@ int main(int argc, char **argv){
 
 //namespace radium_internal{
 #include "mQt_Main.cpp"
-//#include "mTimer.hpp"
+//#include "mQt_Timer.hpp"
 //}
