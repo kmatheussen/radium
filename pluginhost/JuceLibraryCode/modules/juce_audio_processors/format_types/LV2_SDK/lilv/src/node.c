@@ -62,6 +62,10 @@ lilv_node_new(LilvWorld* world, LilvNodeType type, const char* str)
   LilvNode* val = (LilvNode*)malloc(sizeof(LilvNode));
   val->world    = world;
   val->type     = type;
+  /* Initialize node in case type is not one of the values handled by the switch
+     below. Otherwise the check after the switch reads uninitialized memory.
+     (GCC 15 also warns about this with -Wmaybe-uninitialized.) */
+  val->node     = NULL;
 
   const uint8_t* ustr = (const uint8_t*)str;
   switch (type) {
