@@ -3254,11 +3254,20 @@ protected:
 			// such as SIGTERM).
 			window->message = "Program is shutting down";
 			window->message_duration_left = 0; // Don't let the regular timer remove the message.
-			GL_create(window); // The message is only shown after generating a new editor frame.
 
-			// Rendering happens in a separate thread. Give it a little time to present the frame
-			// above before the event loop exits and rendering is stopped further down in the
-			// shutdown process.
+			// Also show the message in all status bars and prefix every visible
+			// window title with "Shutting down... - ".
+			GFX_ShowProgramIsShuttingDown();
+
+			// GL_create only builds the new painting data and queues it for the render thread.
+			// Render one frame afterwards and wait until that frame has been presented. Waiting
+			// for an actual presentation, instead of an arbitrary sleep, is required because the
+			// render thread might still be busy with a previous frame. Otherwise rendering can be
+			// stopped further down in the shutdown process before the message reaches the screen.
+			GL_create(window);
+			GL_render_once_and_wait();
+
+			// Keep the message on screen for a little while before the event loop exits.
 			OS_WaitForAShortTime(50);
 
 			//QApplication::quit();

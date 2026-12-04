@@ -1395,22 +1395,32 @@ struct ColorConfigSnapshot
 	bool has_amount_of_gradient = false;
 
 	ColorConfigSnapshot(void)
-		: instrument_brightness(0.0f)
-		, instrument_saturation(0.0f)
-		, instrument_brightness_in_editor(0.0f)
-		, instrument_saturation_in_editor(0.0f)
-		, block_brightness(0.0f)
-		, block_saturation(0.0f)
-		, amount_of_gradient(0.0f)
+		: instrument_brightness(-1.0f)
+		, instrument_saturation(-1.0f)
+		, instrument_brightness_in_editor(-1.0f)
+		, instrument_saturation_in_editor(-1.0f)
+		, block_brightness(-1.0f)
+		, block_saturation(-1.0f)
+		, amount_of_gradient(-1.0f)
 	{
 	}
 
 	ColorConfigSnapshot(const hash_t *state)
 		: ColorConfigSnapshot()
 	{
-		name = HASH_get_qstring(state, "name");
-		
+		if (state == NULL)
+			return;
+
+		if (HASH_has_key(state, "name"))
+			name = HASH_get_qstring(state, "name");
+
 		colors = QVector<QColor>(END_CONFIG_COLOR_NUM);
+
+		// A delta file written by a newer Radium cannot be interpreted here.
+		// Leave the slider values at the "use program default" sentinel and
+		// let the normal missing-color handling fall back to the defaults.
+		if (HASH_has_key(state, "is_delta") && HASH_get_bool(state, "is_delta"))
+			return;
 
 		bool found_color_with_name_key = false;
 

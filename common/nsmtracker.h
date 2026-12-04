@@ -34,6 +34,21 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #    define LANGSPEC
 #  endif
 
+// Clang's -fsanitize=function computes a different type hash for a function in a
+// C translation unit than in C++ when wchar_t is part of its signature: in C,
+// wchar_t is a typedef for int, while in C++ it is a distinct builtin type.
+// Calling such a C function through a function pointer from C++ is then reported
+// as a false function type mismatch. Marking the function with this macro makes
+// clang leave out its function type hash, so the call-site check skips it like
+// any other uninstrumented function, while every other function (including all
+// C++ functions) is still checked. GCC has no function type check and rejects
+// the "function" sanitizer name, hence the guard.
+#if defined(__clang__)
+#  define RADIUM_NO_SANITIZE_FUNCTION __attribute__((no_sanitize("function")))
+#else
+#  define RADIUM_NO_SANITIZE_FUNCTION
+#endif
+
 #if  ((defined(__clang__) && ((__clang_major__ > 3) || (__clang_major__ == 3 && __clang_minor__ >= 4))) || (defined(__GNUC__) && __GNUC__ >= 5))
 #else
 #  error "Need at least clang 3.4 or gcc 5 (you can uncomment this line to make the program run, but swing, and perhaps other things as well, might be unstable.)"

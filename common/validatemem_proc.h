@@ -75,6 +75,13 @@ static inline void* my_calloc(size_t size1,size_t size2) __attribute__((returns_
 static inline void* my_calloc(size_t size1,size_t size2) {
   size_t size = size1*size2;
 
+  // malloc(0) returns a pointer to a zero-size object. ASAN then describes it
+  // as a 1-byte region but marks it entirely poisoned, so V_free's debugging
+  // memset below writes out of bounds. Allocate at least one byte, which is
+  // what glibc's malloc(0) effectively returns anyway.
+  if (size==0)
+    size = 1;
+
   // 1. allocate
   //
 
@@ -184,6 +191,13 @@ static inline void assert_allowed_to_alloc(void){
 
 static inline void *V_malloc(size_t size){
   assert_allowed_to_alloc();
+
+  // See my_calloc: avoid zero-byte allocations so that V_free's debugging
+  // memset stays inside the allocation under ASAN. Reached e.g. from
+  // "operator new(0)" inside LLVM.
+  if (size==0)
+    size = 1;
+
   return malloc(size);
 }
 static inline char *V_strdup(const char *s){

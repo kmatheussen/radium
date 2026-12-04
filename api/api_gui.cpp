@@ -2301,7 +2301,7 @@ static QQueue<Gui*> g_delayed_resized_guis; // ~Gui removes itself from this one
             
 
       //R_ASSERT_NON_RELEASE(g_delayed_resized_guis.isEmpty()==false); // This happens. I guess calls to "do_the_resize" triggers new resizes.
-    
+
       if(g_radium_runs_custom_exec && g_and_its_not_safe_to_paint){
         g_delayed_resizing_timer_active = true;
         QTimer::singleShot(100, do_all_the_resizing); // try again later
@@ -2340,7 +2340,8 @@ static QQueue<Gui*> g_delayed_resized_guis; // ~Gui removes itself from this one
         g_delayed_resized_guis.push_back(this);
         if (g_delayed_resizing_timer_active==false){
           g_delayed_resizing_timer_active = true;
-          QTimer::singleShot(100, do_all_the_resizing);
+          //QTimer::singleShot(100, do_all_the_resizing);
+		  QTimer::singleShot(0, do_all_the_resizing);
         }
         return;
       }

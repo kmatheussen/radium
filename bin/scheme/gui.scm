@@ -846,7 +846,7 @@
   (when attention
     ;; How much of the original button color to keep. Lower value means more highlight.
     (define attention-mix (vector-ref (vector 0.35 0.55 0.75 0.55)
-                                      (modulo attention-phase 4)))
+                                      (i-modulo attention-phase 4)))
     (set! background-color (<gui> :mix-colors background-color "menu_keybinding_text" attention-mix))
     (set! selected-color (<gui> :mix-colors selected-color "menu_keybinding_text" attention-mix)))
 
@@ -874,11 +874,15 @@
     (if (string-ends-with? text ".svg")
         (let ()
           (define b 2)
-          (<gui> :draw-svg gui
-                 (<ra> :append-file-paths
-                       (<ra> :get-program-path)
-                       (<ra> :get-path text))
-                 (+ x1 b) (+ y1 b) (- x2 b) (- y2 b))
+          (define (draw-svg)
+            (<gui> :draw-svg gui
+                   (<ra> :append-file-paths
+                         (<ra> :get-program-path)
+                         (<ra> :get-path text))
+                   (+ x1 b) (+ y1 b) (- x2 b) (- y2 b)))
+          (if is-enabled
+              (draw-svg)
+              (ra:gui_do-alpha gui 0.35 draw-svg))
           #t)
         (let ()
           (define text-len (<ra> :get-string-length text))

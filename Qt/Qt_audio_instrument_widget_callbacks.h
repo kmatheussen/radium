@@ -74,6 +74,7 @@ static Pd_Plugin_widget *AUDIOWIDGET_get_pd_plugin_widget(Audio_instrument_widge
 
 
 namespace{
+<<<<<<< HEAD
 
 // A plugin type that makes sense as an insert effect: it processes audio and
 // is not an instrument, router or internal system plugin.
@@ -245,6 +246,8 @@ static bool should_animate_llm_checkbox(void)
   return !SETTINGS_read_bool("llm_assistant_opened_twice", false);
 }
 
+=======
+>>>>>>> origin/master
 // A small status light in the two narrow section headers. The headers stay
 // visible when the compressor/equalizer body is hidden, so the light shows
 // whether the section is enabled even when its controls are not visible.
@@ -331,8 +334,11 @@ public:
   
   Sample_requester_widget *_sample_requester_widget;
   Compressor_widget *_comp_widget;
+<<<<<<< HEAD
   LLM_fx_tune_widget *_fx_tune_widget;
   MyQCheckBox *_llm_checkbox;
+=======
+>>>>>>> origin/master
   Section_enabled_indicator *_compressor_enabled_indicator;
   Section_enabled_indicator *_equalizer_enabled_indicator;
 
@@ -387,8 +393,11 @@ public:
     , _patch(patch)
     , _plugin_widget(NULL)
     , _sample_requester_widget(NULL)
+<<<<<<< HEAD
     , _fx_tune_widget(NULL)
     , _llm_checkbox(NULL)
+=======
+>>>>>>> origin/master
     , _compressor_enabled_indicator(NULL)
     , _equalizer_enabled_indicator(NULL)
       //, _is_large(false)
@@ -2488,6 +2497,7 @@ public:
 
     _comp_widget->update_gui();
 
+<<<<<<< HEAD
     if (_llm_checkbox != NULL){
       const bool animate_llm_sparkles = should_animate_llm_checkbox();
       if (!animate_llm_sparkles && !_llm_checkbox->isChecked()
@@ -2496,6 +2506,8 @@ public:
       _llm_checkbox->set_attention(!_llm_checkbox->isChecked() && animate_llm_sparkles);
     }
 
+=======
+>>>>>>> origin/master
     show_patch->setChecked(plugin->show_patch_gui);
     show_browser->setChecked(plugin->show_browser_gui);
     show_controls->setChecked(plugin->show_controls_gui);
@@ -2732,6 +2744,7 @@ private:
       QHBoxLayout *header_layout = _plugin_widget->horizontalLayout_2;
 
       // Move the instrument selection button (normally placed in the patch
+<<<<<<< HEAD
       // section header) to the left of the instrument name in the plugin
       // widget header, since the patch section is hidden in Half/Full mode.
       header_layout->insertWidget(header_layout->indexOf(_plugin_widget->info_button),
@@ -2742,6 +2755,28 @@ private:
       header_layout->insertWidget(header_layout->indexOf(_patch_widget->select_instrument) + 1,
                                   _llm_checkbox);
       _llm_checkbox->show();
+=======
+      // section header) to the left edge of the plugin widget header, since
+      // the patch section is hidden in Half/Full mode. Use a fixed index so
+      // the order is idempotent when switching directly between Half and
+      // Full mode.
+      header_layout->insertWidget(0, _patch_widget->select_instrument);
+      _patch_widget->select_instrument->show();
+
+      // The instrument name input widget is normally placed in the patch
+      // section header as well. Move it next to the selection button so that
+      // the instrument name can still be seen and edited in Half/Full mode.
+      header_layout->insertWidget(1, _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // The plugin widget header is much wider than the patch section header,
+      // so limit the name input to the width of 32 characters.
+      {
+        constexpr int num_name_chars = 32;
+        const QFontMetrics fm(_patch_widget->name_widget->font());
+        _patch_widget->name_widget->setMaximumWidth(fm.horizontalAdvance('9') * num_name_chars + 10);
+      }
+>>>>>>> origin/master
 
       const int pos = header_layout->indexOf(_plugin_widget->random100_button) + 1;
 
@@ -2790,12 +2825,26 @@ private:
     // outputs widget. (They become visible again when the outputs widget
     // was re-shown by the loop above.)
     {
+<<<<<<< HEAD
       // Move the instrument selection and LLM buttons back to the patch
       // section header.
+=======
+      // Move the instrument selection button back to the patch section header.
+>>>>>>> origin/master
       patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
       patchSectionLayout->addWidget(_llm_checkbox);
       _llm_checkbox->show();
+
+      // Move the instrument name input widget back to the patch section header.
+      _patch_widget->horizontalLayout->insertWidget(
+          _patch_widget->horizontalLayout->indexOf(_patch_widget->through_onoff),
+          _patch_widget->name_widget);
+      _patch_widget->name_widget->show();
+
+      // Remove the Half/Full mode width limitation. In normal mode the patch
+      // section header itself determines the width.
+      _patch_widget->name_widget->setMaximumWidth(QWIDGETSIZE_MAX);
 
       horizontalLayout_8->insertWidget(0, mute_button);
       horizontalLayout_8->insertWidget(1, solo_button);

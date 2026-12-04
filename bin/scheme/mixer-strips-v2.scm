@@ -44,11 +44,13 @@
 ;; instrument under the mouse changes, so the light border follows the mouse.
 (<ra> :add-current-instrument-under-mouse-changed-callback
       (lambda ()
-        (if (null? *mixer-strip-path-v2-update-funcs*)
-            #f
-            (begin
-              (update-mixer-strip-path-v2-areas)
-              #t))))
+        ;; Never return #f here: a #f return value makes the API unregister the
+        ;; callback. The list is empty until the seqtrack headers create their
+        ;; sliders, and the path is not even shown unless the mixer path in the
+        ;; seqtrack headers is enabled.
+        (when (not (null? *mixer-strip-path-v2-update-funcs*))
+          (update-mixer-strip-path-v2-areas))
+        #t))
 
 
 ;; Common slider area for plugins, sends, and sinks in the path.
@@ -92,6 +94,17 @@
   (define is-hovering-on/off #f)
   (define start-mouse-value #f)
   (define has-made-undo #t)
+
+  ;; Don't paint (or handle mouse events) if one of the instruments in the path
+  ;; has been deleted, for instance while loading a new song. The instrument
+  ;; API functions used by paint would otherwise throw "instrument not found".
+  (define-override (paint?)
+    (and (or (not instrument-id)
+             (<ra> :instrument-is-open instrument-id))
+         (or (not parent-instrument-id)
+             (<ra> :instrument-is-open parent-instrument-id))
+         (or (not first-instrument-id)
+             (<ra> :instrument-is-open first-instrument-id))))
 
   (detect-hovering!)
 

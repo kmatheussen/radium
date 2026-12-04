@@ -4427,7 +4427,11 @@ public:
             AudioPluginInstance::processBlockBypassed (audio, midi);
     }
 
-    double getTailLengthSeconds() const override { return {}; } // TODO
+    // LV2 has no mechanism for reporting the tail length, so return a negative value, which
+    // means that the tail length is unknown. Radium then uses its default tail length instead
+    // of assuming that the plugin has no tail. (Assuming no tail would make the plugin
+    // auto-suspend as soon as it stops producing sound, which can cut off e.g. a delay effect.)
+    double getTailLengthSeconds() const override { return -1; }
 
     bool acceptsMidi() const override
     {
