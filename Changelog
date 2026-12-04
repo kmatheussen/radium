@@ -1,3 +1,38 @@
+Changes 8.4.55 -> 8.4.58:
+* Linux: Change the "Copy to clipboard" button to only copy the
+  "apt install ..." command in the dependencies checks.
+* FaustDev1/FaustDev2: Don't show half-window-sized instrument
+  widgets ("Half" button) after creation..
+* Plugins: Fix LV2 auto-supending behavior. Use default
+  auto-suspending behavior instead.
+* Plugins: Fix VST3/AU plugins auto-suspending when plugin reports
+  that it should never auto-suspending.
+* Plugins Fix undefined tail audio tail always reported for
+  VST2 and AU plugins. The bug was likely to either cause
+  the plugin to never auto-suspend, or cause the sound to be cut
+  off before being finished if it produced a little bit of
+  silence before being finished and if auto-suspend was enabled
+  either globally or for plugin itself.
+* Gui: Also show shutdown message in all status bars and window
+  titles when shutting down.
+* Build: Fix compilation with clang 22.
+* Sequencer: Some fixes for the mixer path widget.
+* Instruments: Show name-input widget next to the
+  instrument-selector in Half/Full mode.
+* Instruments: Add a "Patch visible" vertical checkbox to
+  show/hide the patch section.
+* Instruments: Display a small lightbulb in the compressor and
+  equalizer enabled-buttons to indicate whether they are used or
+  not. Useful when hidden.
+* GUI: Fix jumpiness when playlist and possibly other things are
+  resized.
+* Editor: Fix "Shutting down" message now always being displayed.
+* Show error message instead of crashing when we can't allocate
+  GPU vertex buffers (may happen if running out of memory, so
+  not very common).
+
+
+
 Changes 8.3.57 -> 8.4.55:
 * Editor: Display "Program is shutting down" when program is
   shutting down.
