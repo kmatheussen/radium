@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QUrl>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QTimer>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
@@ -50,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "../common/settings_proc.h"
 #include "../common/OS_settings_proc.h"
+#include "LLM_settings_store.hpp"
 
 
 namespace radium
@@ -71,17 +73,8 @@ struct LLMConfig
 	int reasoning_cutoff_low;  // same for low-effort requests
 };
 
-// Defaults for the reasoning-loop cutoffs (configurable in the LLM settings
-// dialog). A request that streams more reasoning than this without producing
-// any code is aborted and retried at the next lower thinking effort.
-static constexpr int LLM_DEFAULT_REASONING_CUTOFF_HIGH = 20000;
-static constexpr int LLM_DEFAULT_REASONING_CUTOFF_LOW  = 12000;
-static constexpr int LLM_MIN_REASONING_CUTOFF = 1000;
-
-static inline QString default_base_url(void)
-{
-	return "https://api.deepseek.com/chat/completions";
-}
+// Defaults for the reasoning-loop cutoffs, default URLs and connection/task
+// storage live in LLM_settings_store.hpp.
 
 // The hosted try-out relay (mode "free"): Radium's server holds the DeepSeek
 // API key, so no API key is needed and no Authorization header is sent.
@@ -97,11 +90,6 @@ static inline QString free_base_url(void)
 static inline QString free_fx_base_url(void)
 {
 	return "https://radium.dog/api/v1/fx-tune-llm";
-}
-
-static inline QString default_model(void)
-{
-	return "deepseek-v4-flash";
 }
 
 // True when the request goes to DeepSeek directly. The "thinking" and
@@ -124,6 +112,18 @@ static inline bool is_openai_reasoning_model(const LLMConfig &config)
 	    || model.startsWith("o1", Qt::CaseInsensitive)
 	    || model.startsWith("o3", Qt::CaseInsensitive)
 	    || model.startsWith("o4", Qt::CaseInsensitive);
+}
+
+// The lowest reasoning effort an OpenAI reasoning model accepts for Radium's
+// "off" setting. The gpt-5 family rejects "none" ("Unsupported value:
+// 'reasoning_effort' does not support 'none' with this model") and uses
+// "minimal" as its lowest value; the o-series has no "minimal" either, so
+// "low" is the lowest value it accepts.
+static inline QString openai_minimum_effort(const QString &model)
+{
+	return model.startsWith("gpt-5", Qt::CaseInsensitive)
+	  ? QStringLiteral("minimal")
+	  : QStringLiteral("low");
 }
 
 // Few-shot examples of correct Faust Dev 2 programs, verified to compile.
@@ -868,88 +868,93 @@ static const char *faust_module_reference =
   "    si.smooth(c, signal).\n"
   "  - Keep signal levels near [-1, 1]; scale with the 'gain' control.\n";
 
+static inline QString ensure_llm_client_id(void)
+{
+	QString client_id = SETTINGS_read_qstring("llm_client_id", "");
+	if (client_id.isEmpty())
+	{
+		// Per-install random ID: lets the hosted relay track one installation
+		// across network address changes (sent as the X-Radium-Id header).
+		client_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		SETTINGS_write_string("llm_client_id", client_id);
+	}
+	return client_id;
+}
+
 // Same as get_config(), but without the Free-mode forcing: used by the LLM
-// settings dialog so it can show and restore the actual saved base URL /
-// model / API key. (get_config() replaces them with the hosted relay values
-// when mode is "free", which would make the dialog restore the forced values
-// instead of the user's own.)
+// settings dialog so it can show and restore the saved Default connection
+// even while Free is selected. (get_config() replaces them with the hosted
+// relay values when mode is "free".)
 static inline LLMConfig get_dialog_config(void)
 {
+	ensure_settings_migrated();
+
+	const LLMResolvedSettings settings = read_default_settings();
+	const QVector<LLMConnection> connections = read_connections();
+	const LLMConnection *connection = find_connection_by_id(connections, settings.connection_id);
+
 	LLMConfig config;
-	config.base_url = SETTINGS_read_qstring("llm_base_url", default_base_url());
-	config.model = SETTINGS_read_qstring("llm_model", default_model());
-	config.api_key = SETTINGS_read_qstring("llm_api_key", "");
-	QString reasoning_effort = SETTINGS_read_qstring("llm_reasoning_effort", "");
-	if (reasoning_effort.isEmpty())
-	{
-		// First run after the upgrade: keep the old "llm_thinking" behavior if
-		// it was explicitly enabled, otherwise default to "low" (a good
-		// balance between quality and speed; "high" burns a lot of reasoning
-		// tokens before any code arrives).
-		reasoning_effort = (SETTINGS_has_key("llm_thinking") && SETTINGS_read_bool("llm_thinking", true))
-		                   ? "high"
-		                   : "low";
-	}
-	config.reasoning_effort = reasoning_effort;
-	// 5, not 3: complex programs (feedback loops, pitch shifters, multi-stage
-	// effects) often need one more fix round after the model has fixed the
-	// first error but introduced a second one. The same-error detector and
-	// the "returned unchanged" check still cut the loop short, so the extra
-	// budget is only spent when the program actually changes each round.
-	config.max_fixes = (int)SETTINGS_read_int("llm_max_fixes", 5);
-	config.reasoning_cutoff_high = std::max(LLM_MIN_REASONING_CUTOFF,
-	                                        (int)SETTINGS_read_int("llm_reasoning_cutoff_high", LLM_DEFAULT_REASONING_CUTOFF_HIGH));
-	config.reasoning_cutoff_low = std::max(LLM_MIN_REASONING_CUTOFF,
-	                                       (int)SETTINGS_read_int("llm_reasoning_cutoff_low", LLM_DEFAULT_REASONING_CUTOFF_LOW));
-	QString library_context = SETTINGS_read_qstring("llm_library_context", "");
-	if (library_context != "off" && library_context != "compact" && library_context != "full")
-	{
-		// First run after the upgrade: honor the old bool if it was set
-		// explicitly, otherwise default to "compact" (smallest useful table).
-		library_context = SETTINGS_has_key("llm_library_context")
-		                  ? (SETTINGS_read_bool("llm_library_context", true) ? "full" : "off")
-		                  : "compact";
-	}
-	config.library_context = library_context;
-	config.mode = SETTINGS_read_qstring("llm_mode", "free");
-	// Per-install random ID: lets the hosted relay track one installation
-	// across network address changes (sent as the X-Radium-Id header).
-	config.client_id = SETTINGS_read_qstring("llm_client_id", "");
-	if (config.client_id.isEmpty())
-	{
-		config.client_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-		SETTINGS_write_string("llm_client_id", config.client_id);
-	}
+	config.base_url = connection != NULL ? connection->base_url : default_base_url();
+	config.model = settings.model;
+	config.api_key = connection != NULL ? connection->api_key : "";
+	config.reasoning_effort = settings.reasoning_effort;
+	config.max_fixes = settings.max_fixes;
+	config.library_context = settings.library_context;
+	config.mode = settings.mode;
+	config.reasoning_cutoff_high = settings.reasoning_cutoff_high;
+	config.reasoning_cutoff_low = settings.reasoning_cutoff_low;
+	config.client_id = ensure_llm_client_id();
 	return config;
 }
 
-static inline LLMConfig get_config(void)
+// Resolves one LLM task. A task inherits Default unless it has its own
+// override; the Faust compile-fix/library settings are always Faust-only,
+// and Free mode uses the task's own hosted relay.
+static inline LLMConfig get_config(LLMTask task = LLMTask::FaustDev2)
 {
-	LLMConfig config = get_dialog_config();
-	if (config.mode == "free")
+	ensure_settings_migrated();
+
+	LLMResolvedSettings settings = read_resolved_settings(task);
+	const QVector<LLMConnection> connections = read_connections();
+	const LLMConnection *connection = find_connection_by_id(connections, settings.connection_id);
+
+	LLMConfig config;
+	config.base_url = default_base_url();
+	config.model = settings.model;
+	config.api_key = "";
+	config.reasoning_effort = settings.reasoning_effort;
+	config.max_fixes = settings.max_fixes;
+	config.library_context = settings.library_context;
+	config.mode = settings.mode;
+	config.reasoning_cutoff_high = settings.reasoning_cutoff_high;
+	config.reasoning_cutoff_low = settings.reasoning_cutoff_low;
+	config.client_id = ensure_llm_client_id();
+
+	if (config.mode == "custom" && connection != NULL)
 	{
+		config.base_url = connection->base_url;
+		config.api_key = connection->api_key;
+	}
+	else
+	{
+		if (config.mode == "custom")
+			printf("LLM: Warning: the selected connection no longer exists. Falling back to the free relay.\n");
+
 		// The hosted relay holds the API key and only accepts the flash
 		// model, so ignore any custom base URL, model, and key.
-		config.base_url = free_base_url();
+		config.mode = "free";
+		config.base_url = task == LLMTask::FxTune ? free_fx_base_url() : free_base_url();
 		config.model = default_model();
 		config.api_key = "";
 	}
+
 	return config;
 }
 
-// Like get_config(), but for the instrument effect-tuning session: Free mode
-// points at the dedicated effect-tuning relay instead of the Faust Dev 2
-// relay. Custom mode is untouched (the user's own provider).
+// The instrument effect-tuning session has its own task scope and free relay.
 static inline LLMConfig get_fx_config(void)
 {
-	LLMConfig config = get_dialog_config();
-	if (config.mode == "free")
-	{
-		config.base_url = free_fx_base_url();
-		config.model = default_model();
-		config.api_key = "";
-	}
-	return config;
+	return get_config(LLMTask::FxTune);
 }
 
 // The model is asked to output only code, but some models wrap the
@@ -3774,6 +3779,103 @@ static inline void llm_start_price_fetch(void)
 	});
 }
 
+// Derives the OpenAI-compatible /models endpoint from a chat-completions URL.
+// Works for DeepSeek/OpenAI/OpenRouter/Groq as well as local Ollama and
+// LM Studio servers.
+static inline QString llm_models_url(const QString &base_url)
+{
+	QString url = base_url.trimmed();
+	while (url.endsWith('/'))
+	  url.chop(1);
+
+	const QString chat_suffix = QStringLiteral("/chat/completions");
+	if (url.endsWith(chat_suffix))
+	  return url.left(url.size() - chat_suffix.size()) + QStringLiteral("/models");
+
+	const QString completions_suffix = QStringLiteral("/completions");
+	if (url.endsWith(completions_suffix))
+	  return url.left(url.size() - completions_suffix.size()) + QStringLiteral("/models");
+
+	if (url.isEmpty())
+	  return QString();
+
+	return url + QStringLiteral("/models");
+}
+
+// Async. Queries the provider's available models. The callback runs on the
+// GUI thread and gets an empty list when the request fails, so the caller can
+// keep showing the recent-model list. No error is shown: a missing key or an
+// unreachable server is not fatal here.
+static inline void fetch_available_models(const QString &base_url,
+                                          const QString &api_key,
+                                          std::function<void(QStringList models)> callback)
+{
+	const QString models_url = llm_models_url(base_url);
+	if (models_url.isEmpty())
+	{
+		callback(QStringList());
+		return;
+	}
+
+	QNetworkAccessManager *nam = new QNetworkAccessManager;
+	QNetworkRequest request((QUrl(models_url)));
+	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+	if (!api_key.isEmpty())
+	  request.setRawHeader("Authorization", QString("Bearer " + api_key).toUtf8());
+	request.setTransferTimeout(15 * 1000);
+
+	QNetworkReply *reply = nam->get(request);
+	QObject::connect(reply, &QNetworkReply::finished, [reply, nam, models_url, callback]()
+	{
+		const QByteArray response_data = reply->readAll();
+		const QNetworkReply::NetworkError network_error = reply->error();
+		const QString error_string = network_error == QNetworkReply::NoError ? QString() : reply->errorString();
+		reply->deleteLater();
+		nam->deleteLater();
+
+		QStringList models;
+		if (!error_string.isEmpty())
+		{
+			printf("LLM: Could not fetch the model list from -%s-: -%s-\n",
+			       models_url.toUtf8().constData(), error_string.toUtf8().constData());
+			callback(models);
+			return;
+		}
+
+		QJsonParseError parse_error;
+		const QJsonDocument doc = QJsonDocument::fromJson(response_data, &parse_error);
+		if (!doc.isObject())
+		{
+			callback(models);
+			return;
+		}
+
+		const QJsonObject root = doc.object();
+		QJsonArray array = root.value(QStringLiteral("data")).toArray();
+		if (array.isEmpty())
+		  array = root.value(QStringLiteral("models")).toArray();
+
+		for (const QJsonValue &value : array)
+		{
+			const QJsonObject object = value.toObject();
+			QString name = object.value(QStringLiteral("id")).toString();
+			if (name.isEmpty())
+			  name = object.value(QStringLiteral("name")).toString();
+			if (name.isEmpty())
+			  name = object.value(QStringLiteral("model")).toString();
+			if (!name.isEmpty() && !models.contains(name))
+			  models.push_back(name);
+		}
+
+		std::sort(models.begin(), models.end(), [](const QString &a, const QString &b)
+		{
+			return a.compare(b, Qt::CaseInsensitive) < 0;
+		});
+
+		callback(models);
+	});
+}
+
 // One instance shared across all translation units (external-linkage inline
 // function; a `static inline` would give each TU its own copy) and therefore
 // across all Faust Dev 2 instrument instances: the money spent in any
@@ -4353,11 +4455,13 @@ static inline void send_request_once(const LLMConfig &config,
 	}
 	else if (is_openai_reasoning_model(config))
 	{
-		// gpt-5.6 supports none/low/medium/high/xhigh/max reasoning effort.
+		// "off" is mapped to the lowest effort the model supports. Do not
+		// send "none" for the gpt-5 family: several gpt-5 models reject it
+		// and only accept minimal/low/medium/high.
 		body["reasoning_effort"] =
 			effective_effort == "high" ? QStringLiteral("high")
 			: effective_effort == "low" ? QStringLiteral("low")
-			: QStringLiteral("none");
+			: openai_minimum_effort(config.model);
 	}
 
 	// Callers that parse the reply as JSON (the effect tuner) ask for a JSON
@@ -4398,6 +4502,22 @@ static inline void send_request_once(const LLMConfig &config,
 
 	QNetworkReply *reply = nam->post(request, data);
 	LLMStreamAccumulator *acc = new LLMStreamAccumulator;
+
+	// The cancel flag is an atomic, so poll it and abort the reply. Without
+	// this, cancel only takes effect when the server next sends data or the
+	// request finishes, which makes the Cancel button appear dead during a
+	// slow request.
+	QTimer *cancel_timer = new QTimer(reply);
+	cancel_timer->setInterval(50);
+	QObject::connect(cancel_timer, &QTimer::timeout, [reply, cancel, cancel_timer]()
+	{
+		if (cancel && *cancel)
+		{
+			cancel_timer->stop();
+			reply->abort();
+		}
+	});
+	cancel_timer->start();
 
 	// Error responses (e.g. a 429 quota from the relay) must not be fed to
 	// the SSE parser: buffer them here so the finished handler can extract

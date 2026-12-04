@@ -172,8 +172,6 @@
              <number>0</number>
             </property>
             <item>
-<<<<<<< HEAD
-=======
              <spacer name="patchSectionSpacer">
               <property name="orientation">
                <enum>Qt::Vertical</enum>
@@ -190,7 +188,6 @@
              </spacer>
             </item>
             <item>
->>>>>>> origin/master
              <widget class="QCheckBox" name="show_patch">
               <property name="sizePolicy">
                <sizepolicy hsizetype="Minimum" vsizetype="Expanding">

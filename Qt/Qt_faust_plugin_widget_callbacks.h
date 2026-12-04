@@ -1839,7 +1839,7 @@ public slots:
 
   void a_on_llm_settings_clicked()
   {
-    radium::llm::show_settings_dialog(this);
+    radium::llm::show_settings_dialog(this, radium::llm::LLMTask::FaustDev2);
   }
   
 };

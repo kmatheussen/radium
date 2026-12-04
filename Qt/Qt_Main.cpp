@@ -1807,7 +1807,12 @@ protected:
                                     && keynum == EVENT_SPACE
                                     && AnyCtrl(tevent.keyswitch);
 
-    if (g_grab_next_eventreceiver_key==false && editor_has_keyboard_focus()==false && !ctrl_space_pressed){
+    // F12 must also work while a text widget has keyboard focus. The LLM
+    // prompt takes the keyboard as soon as it is shown, and the keybinding
+    // that hides it must still be dispatched. F12 is not used for text input.
+    const bool f12_pressed = is_key_press && keynum == EVENT_F12;
+
+    if (g_grab_next_eventreceiver_key==false && editor_has_keyboard_focus()==false && !ctrl_space_pressed && !f12_pressed){
       //printf("  Returning false 2.2\n");
       return false;
     }

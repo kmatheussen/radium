@@ -15,23 +15,31 @@ You should have received a copy of the GNU General Public License
 along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
-#include <QButtonGroup>
 #include <QColor>
 #include <QComboBox>
+#include <QEvent>
+#include <QFont>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPalette>
+#include <QPointer>
 #include <QPushButton>
-#include <QRadioButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
+
+#include <memory>
+#include <functional>
 
 #include "helpers.h"
 #include "FocusSniffers.h"
 #include "Qt_mix_colors.h"
 #include "LLM_client.hpp"
+#include "LLM_settings_store.hpp"
 #include "../common/settings_proc.h"
 
 
@@ -40,206 +48,208 @@ namespace radium
 namespace llm
 {
 
-// The shared LLM settings dialog (Free/Custom provider, base URL, model, API
-// key, thinking effort, reasoning cut-offs, max compile-fix attempts). Every
-// change is saved immediately. Used by the Faust Dev 2 prompt bar and by the
-// instrument effect tuning prompt bar.
-static inline void show_settings_dialog(QWidget *parent)
+// Refreshes the settings dialog when it becomes active again, for example
+// after the user has changed provider accounts in Preferences.
+class LLM_refresh_on_activate : public QObject
 {
-    const radium::llm::LLMConfig config = radium::llm::get_dialog_config();
+public:
+  std::function<void()> callback;
+
+  LLM_refresh_on_activate(QObject *parent, std::function<void()> callback_)
+    : QObject(parent)
+    , callback(std::move(callback_))
+  {
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (event->type() == QEvent::WindowActivate)
+      callback();
+    return QObject::eventFilter(watched, event);
+  }
+};
+
+// Adds server-reported models to the model combo without changing the current
+// selection. Ollama reports the default tag as "model:latest"; it accepts the
+// short "model" name too, so show that and avoid duplicating the recent-model
+// entry.
+static inline void add_available_models_to_combo(QComboBox *combo,
+                                                 const QStringList &models,
+                                                 const QString &base_url)
+{
+	const QSignalBlocker blocker(combo);
+	const QString current_text = combo->currentText();
+
+	QSet<QString> existing;
+	for (int i = 0; i < combo->count(); i++)
+	  existing.insert(combo->itemText(i).trimmed().toLower());
+
+	const bool is_ollama = base_url.contains(QStringLiteral(":11434"));
+	for (QString model : models)
+	{
+		model = model.trimmed();
+		if (is_ollama && model.endsWith(QStringLiteral(":latest")))
+		  model.chop(QStringLiteral(":latest").size());
+		if (model.isEmpty())
+		  continue;
+		if (existing.contains(model.toLower()))
+		  continue;
+		combo->addItem(model);
+		existing.insert(model.toLower());
+	}
+
+	// Adding the first item to an empty combo selects it and would replace the
+	// model the user had typed. Restore the previous text/selection.
+	const int index = combo->findText(current_text);
+	if (index >= 0)
+	  combo->setCurrentIndex(index);
+	else
+	{
+	  combo->setCurrentIndex(-1);
+	  combo->setEditText(current_text);
+	}
+}
+
+// The LLM settings dialog for one feature. Provider accounts are shared
+// (managed in Preferences -> LLM), but each feature has its own model,
+// thinking effort and reasoning cut-offs.
+static inline void show_settings_dialog(QWidget *parent, LLMTask task)
+{
+    if (task == LLMTask::Default)
+      task = LLMTask::FaustDev2;
+
+    ensure_settings_migrated();
+
+    // Give this feature its own settings from the start. A feature that has
+    // never been configured before now copies the current effective values,
+    // so opening the dialog does not change any behavior.
+    {
+      const LLMResolvedSettings current = read_resolved_settings(task);
+      SETTINGS_write_bool(task_key(task, "inherit").toUtf8().constData(), false);
+      SETTINGS_write_string(task_key(task, "mode"), current.mode);
+      SETTINGS_write_string(task_key(task, "connection"), current.connection_id);
+      SETTINGS_write_string(task_key(task, "model"), current.model);
+      SETTINGS_write_string(task_key(task, "reasoning_effort"), current.reasoning_effort);
+      SETTINGS_write_int(task_key(task, "reasoning_cutoff_high").toUtf8().constData(), current.reasoning_cutoff_high);
+      SETTINGS_write_int(task_key(task, "reasoning_cutoff_low").toUtf8().constData(), current.reasoning_cutoff_low);
+    }
+
+    const bool is_faust = task == LLMTask::FaustDev2;
 
     RememberGeometryQDialog *dialog = new RememberGeometryQDialog(parent, radium::NOT_MODAL);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle("LLM settings");
+    dialog->setWindowTitle(is_faust ? "LLM settings — Faust Dev 2" : "LLM settings — Effect tuning");
 
     QVBoxLayout *layout = new QVBoxLayout(dialog);
 
-    auto add_row = [layout](const char *label, QWidget *edit)
+    auto add_row = [](QVBoxLayout *row_layout, const char *label, QWidget *edit)
     {
-      layout->addWidget(new QLabel(label));
-      layout->addWidget(edit);
+      row_layout->addWidget(new QLabel(label));
+      row_layout->addWidget(edit);
     };
 
-    QRadioButton *free_radio = new QRadioButton("Free");
-    QRadioButton *custom_radio = new QRadioButton("Custom");
-    QButtonGroup *mode_group = new QButtonGroup(dialog);
-    mode_group->addButton(free_radio);
-    mode_group->addButton(custom_radio);
+    auto make_model_combo = []() -> FocusSnifferQComboBox *
+    {
+      FocusSnifferQComboBox *combo = new FocusSnifferQComboBox(NULL);
+      combo->setEditable(true);
+      combo->setInsertPolicy(QComboBox::NoInsert);
+      combo->setLineEdit(new FocusSnifferQLineEdit);
+      combo->setToolTip("The model id. The dropdown lists models recently used with the selected provider account and the models reported by the provider.");
+      combo->lineEdit()->setToolTip(combo->toolTip());
+      return combo;
+    };
 
-    FocusSnifferQLineEdit *url_edit = new FocusSnifferQLineEdit;
-    url_edit->setText(config.base_url);
-    FocusSnifferQLineEdit *model_edit = new FocusSnifferQLineEdit;
-    model_edit->setText(config.model);
-    FocusSnifferQLineEdit *key_edit = new FocusSnifferQLineEdit;
-    key_edit->setText(config.api_key);
-    key_edit->setEchoMode(QLineEdit::Password);
-    key_edit->setToolTip("The API key for your LLM provider. Required for a custom provider; Free mode uses the hosted relay and needs no key.");
+    auto state = std::make_shared<QVector<LLMConnection>>(read_connections());
+    // Model lists fetched from the providers during this dialog's lifetime,
+    // keyed by connection id/URL/key so editing an account forces a refetch.
+    auto available_models = std::make_shared<QHash<QString, QStringList>>();
+    auto fetching_models = std::make_shared<QSet<QString>>();
+    auto models_cache_key = [](const LLMConnection *connection) -> QString
+    {
+      if (connection == NULL)
+        return QString();
+      return connection->id + QChar(0x1f) + connection->base_url + QChar(0x1f) + connection->api_key;
+    };
+
+    FocusSnifferQComboBox *provider_combo = new FocusSnifferQComboBox(NULL);
+    provider_combo->setToolTip("The provider account used by this feature. Free uses Radium's hosted relay and needs no API key.");
+    QPushButton *manage_button = new QPushButton("Manage providers...");
+    manage_button->setToolTip("Add, edit, rename or delete provider accounts in Preferences.");
+
+    QHBoxLayout *provider_row = new QHBoxLayout;
+    provider_row->addWidget(provider_combo, 1);
+    provider_row->addWidget(manage_button);
+    layout->addWidget(new QLabel("Provider:"));
+    layout->addLayout(provider_row);
+
+    FocusSnifferQComboBox *model_combo = make_model_combo();
+    add_row(layout, "Model:", model_combo);
 
     FocusSnifferQComboBox *effort_combo = new FocusSnifferQComboBox(NULL);
     effort_combo->addItem("Off (fastest)", QString("off"));
     effort_combo->addItem("Low", QString("low"));
     effort_combo->addItem("High (most careful)", QString("high"));
-    const int effort_index = effort_combo->findData(config.reasoning_effort);
-    effort_combo->setCurrentIndex(effort_index >= 0 ? effort_index : 0);
     effort_combo->setToolTip("How much the model 'thinks' before generating code. "
                              "Off is fastest. High is most careful (the reasoning is printed to stdout). "
                              "Applies to DeepSeek and to OpenAI reasoning models (gpt-5 / o-series); "
                              "other providers always respond directly and ignore this setting.");
+    add_row(layout, "Thinking effort:", effort_combo);
 
-    FocusSnifferQComboBox *library_context_combo = new FocusSnifferQComboBox(NULL);
-    library_context_combo->addItem("Off", QString("off"));
-    library_context_combo->addItem("Compact (recommended)", QString("compact"));
-    library_context_combo->addItem("Full", QString("full"));
-    const int library_index = library_context_combo->findData(config.library_context);
-    library_context_combo->setCurrentIndex(library_index >= 0 ? library_index : 1);
-    library_context_combo->setToolTip("Include the Faust library symbol table in the prompt. "
-                                      "Compact lists only the commonly used modules (~half the size, faster/cheaper). "
-                                      "Full lists everything. Either way the exact definitions of the functions in your code are added.");
+    QGroupBox *advanced_group = new QGroupBox("Advanced");
+    QVBoxLayout *advanced_layout = new QVBoxLayout(advanced_group);
 
-    FocusSnifferQSpinBox *max_fixes_spinbox = new FocusSnifferQSpinBox;
-    max_fixes_spinbox->setRange(0, 10);
-    max_fixes_spinbox->setValue(config.max_fixes);
-    max_fixes_spinbox->setToolTip("How many times to ask the LLM to fix a compile error before giving up (0 = never).");
-
-    FocusSnifferQSpinBox *cutoff_high_spinbox = new FocusSnifferQSpinBox;
-    cutoff_high_spinbox->setRange(1000, 100000);
-    cutoff_high_spinbox->setValue(config.reasoning_cutoff_high);
-    cutoff_high_spinbox->setToolTip("High thinking effort: a request that streams more reasoning characters than this without producing any code is aborted and retried at a lower thinking effort.");
-
-    FocusSnifferQSpinBox *cutoff_low_spinbox = new FocusSnifferQSpinBox;
-    cutoff_low_spinbox->setRange(1000, 100000);
-    cutoff_low_spinbox->setValue(config.reasoning_cutoff_low);
-    cutoff_low_spinbox->setToolTip("Low thinking effort: a request that streams more reasoning characters than this without producing any code is aborted and retried with thinking off.");
-
-    QHBoxLayout *mode_row = new QHBoxLayout;
-    mode_row->addWidget(free_radio);
-    mode_row->addWidget(custom_radio);
-    layout->addLayout(mode_row);
-
-    add_row("Base URL:", url_edit);
-    add_row("Model:", model_edit);
-    add_row("API key:", key_edit);
-    add_row("Thinking effort:", effort_combo);
+    QGroupBox *cutoff_group = new QGroupBox("Reasoning cut-offs");
+    QVBoxLayout *cutoff_layout = new QVBoxLayout(cutoff_group);
 
     QLabel *cutoff_high_label = new QLabel("Reasoning cut-off, high effort (chars):");
-    layout->addWidget(cutoff_high_label);
-    layout->addWidget(cutoff_high_spinbox);
+    cutoff_layout->addWidget(cutoff_high_label);
+    FocusSnifferQSpinBox *cutoff_high = new FocusSnifferQSpinBox;
+    cutoff_high->setRange(1000, 100000);
+    cutoff_high->setToolTip("High thinking effort: a request that streams more reasoning characters than this without producing any code is aborted and retried at a lower thinking effort.");
+    cutoff_layout->addWidget(cutoff_high);
 
     QLabel *cutoff_low_label = new QLabel("Reasoning cut-off, low effort (chars):");
-    layout->addWidget(cutoff_low_label);
-    layout->addWidget(cutoff_low_spinbox);
+    cutoff_layout->addWidget(cutoff_low_label);
+    FocusSnifferQSpinBox *cutoff_low = new FocusSnifferQSpinBox;
+    cutoff_low->setRange(1000, 100000);
+    cutoff_low->setToolTip("Low thinking effort: a request that streams more reasoning characters than this without producing any code is aborted and retried with thinking off.");
+    cutoff_layout->addWidget(cutoff_low);
+    advanced_layout->addWidget(cutoff_group);
 
-#if 0 // Don't think we need to set this. The default probably always works best.
-    add_row("Library context:", library_context_combo);
-#endif
-    add_row("Max compile fix attempts:", max_fixes_spinbox);
+    QGroupBox *faust_group = new QGroupBox("Faust Dev 2 only");
+    QVBoxLayout *faust_layout = new QVBoxLayout(faust_group);
 
-#if 0
-    QPushButton *advanced_button = new QPushButton("Advanced");
-    QObject::connect(advanced_button, &QPushButton::clicked, [dialog]()
-    {
-      // When llm.conf does not exist yet, seed it with the commented-out
-      // example settings before opening the editor. NOTE: the conf path
-      // must be built directly - OS_get_conf_filename2() exits the program
-      // when the file is missing.
-      const QString conf_filename = QDir(OS_get_dot_radium_path()).filePath(QStringLiteral("llm.conf"));
-      if (!QFile::exists(conf_filename))
-      {
-        const QString default_filename = QCoreApplication::applicationDirPath() + "/default_llm.conf";
-        if (!QFile::copy(default_filename, conf_filename))
-          printf("LLM: Warning: could not copy -%s- to -%s-\n",
-                 default_filename.toUtf8().constData(),
-                 conf_filename.toUtf8().constData());
-      }
-      if (QFile::exists(conf_filename))
-      {
-        evalScheme("(FROM_C-show-llm-conf-editor)");
-        dialog->close();
-      }
-      else
-      {
-        showAsyncMessage(QString("Could not open the llm.conf editor: -%1- does not exist and could not be created.").arg(conf_filename).toUtf8().constData());
-      }
-    });
-    layout->addWidget(advanced_button);
-#endif
+    QLabel *max_fixes_label = new QLabel("Max compile fix attempts:");
+    faust_layout->addWidget(max_fixes_label);
+    FocusSnifferQSpinBox *max_fixes = new FocusSnifferQSpinBox;
+    max_fixes->setRange(0, 10);
+    max_fixes->setToolTip("How many times to ask the LLM to fix a compile error before giving up (0 = never).");
+    faust_layout->addWidget(max_fixes);
+
+    QLabel *library_context_label = new QLabel("Library context:");
+    faust_layout->addWidget(library_context_label);
+    FocusSnifferQComboBox *library_context = new FocusSnifferQComboBox(NULL);
+    library_context->addItem("Off", QString("off"));
+    library_context->addItem("Compact (recommended)", QString("compact"));
+    library_context->addItem("Full", QString("full"));
+    library_context->setToolTip("Include the Faust library symbol table in the prompt. "
+                                "Compact lists only the commonly used modules (~half the size, faster/cheaper). "
+                                "Full lists everything. Either way the exact definitions of the functions in your code are added.");
+    faust_layout->addWidget(library_context);
+    advanced_layout->addWidget(faust_group);
+
+    layout->addWidget(advanced_group);
 
     QPushButton *ok_button = new QPushButton("OK");
     layout->addWidget(ok_button);
 
-    // The reasoning cut-offs only do anything for DeepSeek, so the rows are
-    // hidden for OpenAI and other providers. Visibility follows the base URL
-    // field (and the Free/Custom mode): Free mode always uses the DeepSeek
-    // relay, so the rows are shown there regardless of the forced URL text.
-    auto update_cutoff_rows_visibility = [cutoff_high_label, cutoff_high_spinbox, cutoff_low_label, cutoff_low_spinbox, url_edit, free_radio]()
-    {
-      const bool deepseek = free_radio->isChecked()
-                            || url_edit->text().contains("deepseek", Qt::CaseInsensitive);
-
-      cutoff_high_label->setVisible(deepseek);
-      cutoff_high_spinbox->setVisible(deepseek);
-      cutoff_low_label->setVisible(deepseek);
-      cutoff_low_spinbox->setVisible(deepseek);
-    };
-    QObject::connect(url_edit, &QLineEdit::textChanged, update_cutoff_rows_visibility);
-    update_cutoff_rows_visibility();
-
-    // Every widget change is saved to settings immediately (no OK needed),
-    // but the forced Free-mode displays ("<Radium server>", the model,
-    // empty API key, "Off (fastest)") are display only and never saved: the
-    // text fields use textEdited (fires only for user edits) and the effort
-    // combo's forced/restored selections are blocked below.
-    int last_effort_index = effort_combo->currentIndex();
-    QString last_base_url = url_edit->text();
-    QString last_model = model_edit->text();
-    QString last_api_key = key_edit->text();
-    QObject::connect(free_radio, &QRadioButton::toggled, [model_edit, key_edit, effort_combo, url_edit, last_effort_index, last_base_url, last_model, last_api_key](bool free_selected) mutable
-    {
-      model_edit->setEnabled(!free_selected);
-      key_edit->setEnabled(!free_selected);
-      url_edit->setEnabled(!free_selected);
-      effort_combo->setEnabled(!free_selected);
-      if (free_selected)
-      {
-        last_effort_index = effort_combo->currentIndex();
-        {
-          QSignalBlocker blocker(effort_combo);
-          effort_combo->setCurrentIndex(0);
-        }
-        last_base_url = url_edit->text();
-        url_edit->setText("<Radium server>");
-        last_model = model_edit->text();
-        model_edit->setText("deepseek-v4-flash");
-        last_api_key = key_edit->text();
-        key_edit->setText("");
-      }
-      else
-      {
-        if (last_effort_index >= 0)
-        {
-          QSignalBlocker blocker(effort_combo);
-          effort_combo->setCurrentIndex(last_effort_index);
-        }
-        url_edit->setText(last_base_url);
-        model_edit->setText(last_model);
-        key_edit->setText(last_api_key);
-      }
-    });
-    free_radio->setChecked(config.mode == "free");
-    if (config.mode != "free")
-      custom_radio->setChecked(true);
-
-    // In Free mode several widgets are locked. The app palette's Disabled
-    // group is clobbered when the global app stylesheet is set (it becomes
-    // identical to the Active group), so a disabled widget would not look
-    // any different. Give these widgets a clearly grayed-out Disabled group,
-    // derived from the current theme colors, like updatePalette() does for
-    // the widgets that existed when the palette was last applied.
+    // In Free mode some widgets are locked. The app stylesheet clobbers the
+    // palette's Disabled group, so give these widgets a visibly grayed-out
+    // Disabled group from the current theme.
     {
       const QColor active_text = dialog->palette().color(QPalette::Active, QPalette::Text);
       const QColor active_base = dialog->palette().color(QPalette::Active, QPalette::Base);
       const QColor active_window = dialog->palette().color(QPalette::Active, QPalette::Window);
-
       const QColor disabled_text = mix_colors(active_text, active_base, 0.5);
       const QColor disabled_base = mix_colors(active_base, active_window, 0.5);
 
@@ -255,54 +265,246 @@ static inline void show_settings_dialog(QWidget *parent)
         w->setPalette(pal);
       };
 
-      set_disabled_look(url_edit);
-      set_disabled_look(model_edit);
-      set_disabled_look(key_edit);
+      set_disabled_look(model_combo);
+      set_disabled_look(model_combo->lineEdit());
       set_disabled_look(effort_combo);
+
+      set_disabled_look(cutoff_group);
+      set_disabled_look(cutoff_high_label);
+      set_disabled_look(cutoff_high);
+      set_disabled_look(cutoff_low_label);
+      set_disabled_look(cutoff_low);
+
+      set_disabled_look(faust_group);
+      set_disabled_look(max_fixes_label);
+      set_disabled_look(max_fixes);
+      set_disabled_look(library_context_label);
+      set_disabled_look(library_context);
     }
 
-    QObject::connect(free_radio, &QRadioButton::toggled, [](bool free_selected)
+    auto populate_model_combo = [](FocusSnifferQComboBox *combo, const LLMConnection *connection, const QString &model)
     {
-      SETTINGS_write_string("llm_mode", free_selected ? QString("free") : QString("custom"));
+      const QSignalBlocker blocker(combo);
+      combo->clear();
+      if (connection != NULL)
+      {
+        for (const QString &recent_model : connection->recent_models)
+          combo->addItem(recent_model);
+      }
+
+      const int index = combo->findText(model);
+      if (index >= 0)
+        combo->setCurrentIndex(index);
+      else
+        combo->setEditText(model);
+    };
+
+    auto refresh_main = [state, task, is_faust, provider_combo, model_combo, effort_combo,
+                         cutoff_group, cutoff_high, cutoff_low,
+                         faust_group, max_fixes, library_context, populate_model_combo,
+                         available_models, models_cache_key]()
+    {
+      *state = read_connections();
+
+      const LLMResolvedSettings settings = read_resolved_settings(task);
+      const LLMResolvedSettings faust_settings = read_resolved_settings(LLMTask::FaustDev2);
+      const LLMConnection *connection = find_connection_by_id(*state, settings.connection_id);
+
+      {
+        const QSignalBlocker blocker(provider_combo);
+        provider_combo->clear();
+        provider_combo->addItem("Free (Radium relay)", QString(""));
+        for (const LLMConnection &c : *state)
+          provider_combo->addItem(c.name, c.id);
+
+        int index = 0;
+        if (settings.mode == "custom")
+        {
+          const int connection_index = index_of_connection(*state, settings.connection_id);
+          if (connection_index >= 0)
+            index = connection_index + 1;
+        }
+        provider_combo->setCurrentIndex(index);
+      }
+
+      const bool free_mode = settings.mode == "free";
+      populate_model_combo(model_combo, connection, free_mode ? default_model() : settings.model);
+      if (connection != NULL)
+      {
+        const QString cache_key = models_cache_key(connection);
+        if (available_models->contains(cache_key))
+          add_available_models_to_combo(model_combo, available_models->value(cache_key), connection->base_url);
+      }
+
+      {
+        const QSignalBlocker blocker(effort_combo);
+        const QString effort = free_mode ? QString("off") : settings.reasoning_effort;
+        const int index = effort_combo->findData(effort);
+        effort_combo->setCurrentIndex(index >= 0 ? index : 0);
+      }
+
+      {
+        const QSignalBlocker high_blocker(cutoff_high);
+        const QSignalBlocker low_blocker(cutoff_low);
+        cutoff_high->setValue(settings.reasoning_cutoff_high);
+        cutoff_low->setValue(settings.reasoning_cutoff_low);
+      }
+
+      {
+        const QSignalBlocker fixes_blocker(max_fixes);
+        max_fixes->setValue(faust_settings.max_fixes);
+      }
+      {
+        const QSignalBlocker library_blocker(library_context);
+        const int library_index = library_context->findData(faust_settings.library_context);
+        library_context->setCurrentIndex(library_index >= 0 ? library_index : 1);
+      }
+
+      model_combo->setEnabled(!free_mode);
+      effort_combo->setEnabled(!free_mode);
+
+      const bool deepseek = free_mode
+                            || connection == NULL
+                            || connection->base_url.contains("deepseek", Qt::CaseInsensitive);
+      cutoff_group->setEnabled(deepseek);
+      faust_group->setEnabled(is_faust);
+    };
+
+    // Adds the selected provider's own model list to the dropdown. Runs once
+    // per connection per dialog (and again if the account URL/key changes).
+    auto refresh_models = [task, provider_combo, model_combo, available_models, fetching_models, models_cache_key]()
+    {
+      const LLMResolvedSettings settings = read_resolved_settings(task);
+      if (settings.mode != "custom")
+        return;
+
+      const QVector<LLMConnection> connections = read_connections();
+      const LLMConnection *connection = find_connection_by_id(connections, settings.connection_id);
+      if (connection == NULL || connection->base_url.trimmed().isEmpty())
+        return;
+
+      const QString cache_key = models_cache_key(connection);
+      if (available_models->contains(cache_key))
+      {
+        add_available_models_to_combo(model_combo, available_models->value(cache_key), connection->base_url);
+        return;
+      }
+      if (fetching_models->contains(cache_key))
+        return;
+      fetching_models->insert(cache_key);
+
+      QPointer<FocusSnifferQComboBox> provider_guard(provider_combo);
+      QPointer<FocusSnifferQComboBox> model_guard(model_combo);
+      const QString connection_id = connection->id;
+      const QString base_url = connection->base_url;
+
+      fetch_available_models(base_url, connection->api_key,
+        [available_models, fetching_models, cache_key, connection_id, base_url, provider_guard, model_guard](QStringList models)
+        {
+          fetching_models->remove(cache_key);
+          if (models.isEmpty())
+            return;
+          available_models->insert(cache_key, models);
+          if (provider_guard.isNull() || model_guard.isNull())
+            return;
+          if (provider_guard->currentData().toString() != connection_id)
+            return;
+          add_available_models_to_combo(model_guard.data(), models, base_url);
+        });
+    };
+
+    QObject::connect(provider_combo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+                     [state, task, provider_combo, model_combo, refresh_main, refresh_models](int index)
+    {
+      const LLMResolvedSettings previous = read_resolved_settings(task);
+      if (previous.mode == "custom")
+      {
+        remember_connection_model(*state, previous.connection_id, model_combo->currentText());
+        write_connections(*state);
+      }
+
+      if (index <= 0)
+      {
+        SETTINGS_write_string(task_key(task, "mode"), "free");
+      }
+      else
+      {
+        const QString connection_id = provider_combo->itemData(index).toString();
+        SETTINGS_write_string(task_key(task, "mode"), "custom");
+        SETTINGS_write_string(task_key(task, "connection"), connection_id);
+
+        const LLMConnection *connection = find_connection_by_id(*state, connection_id);
+        const QString model = (connection != NULL && !connection->recent_models.isEmpty())
+                              ? connection->recent_models.first()
+                              : SETTINGS_read_qstring(task_key(task, "model"), default_model());
+        SETTINGS_write_string(task_key(task, "model"), model);
+      }
+
+      refresh_main();
+      refresh_models();
     });
-    QObject::connect(url_edit, &QLineEdit::textEdited, [](const QString &text)
+
+    QObject::connect(model_combo, &QComboBox::editTextChanged, [task](const QString &text)
     {
-      SETTINGS_write_string("llm_base_url", text.trimmed());
+      SETTINGS_write_string(task_key(task, "model"), text.trimmed());
     });
-    QObject::connect(model_edit, &QLineEdit::textEdited, [](const QString &text)
+    QObject::connect(model_combo->lineEdit(), &QLineEdit::editingFinished, [state, task, model_combo]()
     {
-      SETTINGS_write_string("llm_model", text.trimmed());
+      const LLMResolvedSettings settings = read_resolved_settings(task);
+      if (settings.mode != "custom")
+        return;
+      remember_connection_model(*state, settings.connection_id, model_combo->currentText());
+      write_connections(*state);
     });
-	QObject::connect(key_edit, &QLineEdit::textEdited, [](const QString &text)
-	{
-		SETTINGS_make_config_file_private("llm_api_key");
-		SETTINGS_write_string("llm_api_key", text.trimmed());
-	});
-    QObject::connect(effort_combo, &QComboBox::currentIndexChanged, [effort_combo](int index)
+
+    QObject::connect(effort_combo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+                     [task, effort_combo](int index)
     {
-      SETTINGS_write_string("llm_reasoning_effort", effort_combo->itemData(index).toString());
+      if (index >= 0)
+        SETTINGS_write_string(task_key(task, "reasoning_effort"), effort_combo->itemData(index).toString());
     });
-    QObject::connect(library_context_combo, &QComboBox::currentIndexChanged, [library_context_combo](int index)
+
+    QObject::connect(cutoff_high, &QSpinBox::valueChanged, [task](int value)
     {
-      SETTINGS_write_string("llm_library_context", library_context_combo->itemData(index).toString());
+      SETTINGS_write_int(task_key(task, "reasoning_cutoff_high").toUtf8().constData(), value);
     });
-    QObject::connect(max_fixes_spinbox, &QSpinBox::valueChanged, [](int value)
+    QObject::connect(cutoff_low, &QSpinBox::valueChanged, [task](int value)
     {
-      SETTINGS_write_int("llm_max_fixes", value);
+      SETTINGS_write_int(task_key(task, "reasoning_cutoff_low").toUtf8().constData(), value);
     });
-    QObject::connect(cutoff_high_spinbox, &QSpinBox::valueChanged, [](int value)
+
+    QObject::connect(max_fixes, &QSpinBox::valueChanged, [](int value)
     {
-      SETTINGS_write_int("llm_reasoning_cutoff_high", value);
+      SETTINGS_write_int("llm_faust_max_fixes", value);
     });
-    QObject::connect(cutoff_low_spinbox, &QSpinBox::valueChanged, [](int value)
+    QObject::connect(library_context, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+                     [library_context](int index)
     {
-      SETTINGS_write_int("llm_reasoning_cutoff_low", value);
+      if (index >= 0)
+        SETTINGS_write_string("llm_faust_library_context", library_context->itemData(index).toString());
+    });
+
+    QObject::connect(manage_button, &QPushButton::released, [refresh_main, refresh_models]()
+    {
+      PREFERENCES_open_llm();
+      refresh_main();
+      refresh_models();
     });
 
     QObject::connect(ok_button, &QPushButton::released, [dialog]()
     {
       dialog->close();
     });
+
+    refresh_main();
+    refresh_models();
+
+    LLM_refresh_on_activate *refresher = new LLM_refresh_on_activate(dialog, [refresh_main, refresh_models]()
+    {
+      refresh_main();
+      refresh_models();
+    });
+    dialog->installEventFilter(refresher);
 
     dialog->show();
     dialog->raise();

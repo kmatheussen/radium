@@ -16,6 +16,7 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 
+#include <QCursor>
 #include <QPointer>
 #include <QVector>
 
@@ -199,15 +200,23 @@ public:
 
 public slots:
 
-  /*
   void on_tabs_currentChanged(int index){
     Audio_instrument_widget *instrument = dynamic_cast<Audio_instrument_widget*>(tabs->widget(index));
-    if (instrument!=NULL){
-      if (instrument->_sample_requester_widget != NULL)
-        instrument->_sample_requester_widget->update_file_list(false, true);
-    }
+    if (instrument == NULL)
+      return;
+
+    struct Patch *patch = instrument->_patch.data();
+    if (patch == NULL)
+      return;
+
+    // Keep "current instrument under mouse" in sync while the pointer is over
+    // the instrument panel. Otherwise a keybinding using
+    // getCurrentInstrumentUnderMouse() (for example the LLM prompt toggle)
+    // keeps toggling the instrument that was current when the pointer last
+    // entered the panel, even after another instrument was selected.
+    if (rect().contains(mapFromGlobal(QCursor::pos())))
+      setCurrentInstrumentUnderMouse(patch->id);
   }
-  */
   
 #if 0
   void on_tabs_selected( const QString &tabname)

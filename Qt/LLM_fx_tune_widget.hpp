@@ -16,6 +16,7 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include <QEvent>
+#include <QAction>
 #include <QColor>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -28,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QShortcut>
 #include <QTextCharFormat>
 #include <QTextCursor>
@@ -185,16 +187,19 @@ public:
 		_menu_button->y2_border = 0;
 		{
 			QMenu *menu = new QMenu(_menu_button);
-			menu->addAction("Clear conversation", this, [this]()
+
+			menu->addAction("New", this, [this]()
 			{
 				_session.clear_history();
 				_transcript->clear();
+				_last_llm_status.clear();
 				set_status("Cleared the conversation.");
 			});
-			menu->addAction("LLM settings", this, [this]()
+			menu->addAction("LLM Settings", this, [this]()
 			{
-				radium::llm::show_settings_dialog(this);
+				radium::llm::show_settings_dialog(this, radium::llm::LLMTask::FxTune);
 			});
+
 			_menu_button->setMenu(menu);
 		}
 
@@ -211,6 +216,7 @@ public:
 			marker_palette.setColor(QPalette::Window, marker_palette.color(QPalette::Base));
 			_prompt_marker->setPalette(marker_palette);
 		}
+		controls_layout->addWidget(_menu_button);
 		controls_layout->addWidget(_prompt_marker);
 
 		_prompt_edit = new FocusSnifferQLineEdit(frame);
@@ -234,13 +240,13 @@ public:
 		_cancel_button->setEnabled(false);
 		controls_layout->addWidget(_cancel_button);
 
-		controls_layout->addWidget(_menu_button);
-
 		frame_layout->addWidget(_controls_widget);
 
 		QObject::connect(_tune_button, &QPushButton::clicked, [this](){ submit_prompt(); });
 		QObject::connect(_cancel_button, &QPushButton::clicked, [this](){ _session.cancel(); });
 		QObject::connect(_prompt_edit, &QLineEdit::returnPressed, [this](){ submit_prompt(); });
+		QObject::connect(_prompt_edit, &QLineEdit::textChanged, [this](){ update_tune_button(); });
+		update_tune_button();
 		QObject::connect(_confirm_yes_button, &QPushButton::clicked, [this](){ answer_confirmation(true); });
 		QObject::connect(_confirm_no_button, &QPushButton::clicked, [this](){ answer_confirmation(false); });
 
@@ -300,6 +306,9 @@ protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
+		// Make the effective LLM selection visible as soon as the terminal is
+		// opened, not only after the first prompt or menu interaction.
+		refresh_llm_status();
 		if (measurement_active_callback)
 		  measurement_active_callback(true);
 
@@ -445,6 +454,28 @@ protected:
 	}
 
 private:
+	QString effective_llm_description(void) const
+	{
+		const radium::llm::LLMConfig config = radium::llm::get_fx_config();
+		if (config.mode == "free")
+			return QString("Using Free (Radium relay): %1").arg(config.model);
+
+		const radium::llm::LLMResolvedSettings settings = radium::llm::read_resolved_settings(radium::llm::LLMTask::FxTune);
+		const QVector<radium::llm::LLMConnection> connections = radium::llm::read_connections();
+		const radium::llm::LLMConnection *connection = radium::llm::find_connection_by_id(connections, settings.connection_id);
+		const QString provider = connection != NULL ? connection->name : QString("Custom provider");
+		return QString("Using %1 — %2").arg(provider, config.model);
+	}
+
+	void refresh_llm_status(void)
+	{
+		const QString description = effective_llm_description();
+		if (description == _last_llm_status)
+			return;
+		_last_llm_status = description;
+		set_status(description);
+	}
+
 	void submit_prompt(void)
 	{
 		const QString prompt = _prompt_edit->text().trimmed();
@@ -471,6 +502,8 @@ private:
 			// question so the conversation can continue.
 			answer_confirmation(false);
 		}
+
+		refresh_llm_status();
 
 		append_terminal_text("> " + prompt, _prompt_format);
 		remember_prompt(prompt);
@@ -616,6 +649,11 @@ private:
 			focus_prompt_if_visible();
 	}
 
+	void update_tune_button(void)
+	{
+		_tune_button->setEnabled(!_busy && !_prompt_edit->text().trimmed().isEmpty());
+	}
+
 	void update_controls(void)
 	{
 		const bool pending = _confirmation_pending && !_busy;
@@ -632,7 +670,7 @@ private:
 		_enter_shortcut->setEnabled(pending);
 		_escape_shortcut->setEnabled(pending);
 
-		_tune_button->setEnabled(!_busy);
+		update_tune_button();
 		_prompt_edit->setEnabled(!_busy);
 		_menu_button->setEnabled(!_busy);
 		_cancel_button->setEnabled(_busy);
@@ -766,4 +804,5 @@ private:
 	int _confirmation_choice = 0;
 	bool _confirmation_keyboard_focus_obtained = false;
 	std::function<void(bool)> _confirmation_callback;
+	QString _last_llm_status;
 };

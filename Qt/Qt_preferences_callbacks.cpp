@@ -73,6 +73,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "Qt_colors_proc.h"
 
+#include "LLM_provider_accounts_widget.hpp"
+
 
 #include "mQt_vst_paths_widget_callbacks.h"
 
@@ -456,6 +458,7 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   bool _needs_to_update = false;
   MyColorDialog _color_dialog;
   Vst_paths_widget *vst_widget = new Vst_paths_widget;
+  radium::llm::LLM_provider_accounts_widget *_llm_widget = NULL;
   
  Preferences(QWidget *parent=NULL)
    : RememberGeometryQDialog(parent, radium::MAY_BE_MODAL)
@@ -505,6 +508,17 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       vst_widget->buttonBox->hide();
       
       tabWidget->insertTab(tabWidget->count()-5, vst_widget, "Plugins");
+    }
+
+    // LLM provider accounts
+    {
+      _llm_widget = new radium::llm::LLM_provider_accounts_widget;
+      tabWidget->insertTab(tabWidget->indexOf(Various), _llm_widget, "LLM");
+      connect(tabWidget, &QTabWidget::currentChanged, this, [this](int)
+      {
+        if (_llm_widget != NULL && tabWidget->currentWidget() == _llm_widget)
+          _llm_widget->refresh();
+      });
     }
 
     // Colors
@@ -2607,6 +2621,15 @@ void PREFERENCES_open_MIDI(void){
 void PREFERENCES_open_sequencer(void){
   PREFERENCES_open();
   g_preferences_widget->tabWidget->setCurrentWidget(g_preferences_widget->sequencer);
+}
+
+void PREFERENCES_open_llm(void){
+  PREFERENCES_open();
+  if (!g_preferences_widget.isNull() && g_preferences_widget->_llm_widget != NULL)
+  {
+    g_preferences_widget->_llm_widget->refresh();
+    g_preferences_widget->tabWidget->setCurrentWidget(g_preferences_widget->_llm_widget);
+  }
 }
 
 void PREFERENCES_update(void){
