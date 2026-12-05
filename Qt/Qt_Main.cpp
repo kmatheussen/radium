@@ -539,6 +539,17 @@ void __sanitizer_free_hook(const volatile void *ptr){
   g_is_allocating_or_freeing = false;
 #endif  
 }
+
+#if defined(RADIUM_USES_ASAN)
+// BDW-GC cannot scan ASan's fake stack. If ASan moves stack variables there,
+// live objects referenced only from stack locals can be collected while still
+// in use, which later crashes in GC_realloc/GC_freehblk.
+__attribute__((used))
+const char *__asan_default_options(void){
+  return "detect_stack_use_after_return=0";
+}
+#endif
+
 }
 
 
