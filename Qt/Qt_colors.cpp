@@ -1120,12 +1120,13 @@ void GFX_reload_qt_stylesheets(bool only_for_testing)
 	QString label_sheet = "QLabel { color: " + get_qcolor(LABEL_COLOR_NUM).name(QColor::HexArgb) + "}";
 
 	QString instrument_arrow_sheet =
-		"QLabel#browserArrow, QLabel#controlsArrow, QLabel#arrow2, QLabel#arrow3, QLabel#arrow7 {"
+		"QLabel#browserArrow, QLabel#controlsArrow, QLabel#arrow2, QLabel#arrow3, QLabel#arrow7, QLabel#mixerstripArrow {"
 		" color: #ff686e54; border: 1px solid #ff686e54; border-radius: 3px; }"
 		"QLabel#arrow4, QLabel#arrow5, QLabel#arrow6, QLabel#arrow8, QLabel#arrow9, QLabel#arrow10 {"
 		" color: #ff686e54; }"
 		"QLabel#browserArrow:disabled, QLabel#controlsArrow:disabled, QLabel#arrow2:disabled,"
-		"QLabel#arrow3:disabled, QLabel#arrow7:disabled, QLabel#arrow4:disabled, QLabel#arrow5:disabled,"
+		"QLabel#arrow3:disabled, QLabel#arrow7:disabled, QLabel#mixerstripArrow:disabled,"
+		"QLabel#arrow4:disabled, QLabel#arrow5:disabled,"
 		"QLabel#arrow6:disabled, QLabel#arrow8:disabled, QLabel#arrow9:disabled, QLabel#arrow10:disabled {"
 		" color: #ff6a6864; border-color: #ff6a6864; }";
 
