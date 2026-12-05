@@ -224,23 +224,53 @@ static const char** string_array_to_char_array(const juce::StringArray &devices,
   return ret;
 }
 
+// On Linux, JUCE's ALSA backend also lists the ports Radium has created
+// itself for its MIDI inputs and outputs. They are named "Radium: <port>"
+// (the ALSA client is named "Radium"), and are not real MIDI devices the
+// user should connect an instrument to. They also duplicate the hardware
+// port names, so filter them out.
+static bool is_radium_port_name(const juce::String &name)
+{
+#if defined(FOR_LINUX)
+	return name.startsWith("Radium: ");
+#else
+	(void)name;
+	return false;
+#endif
+}
+
+static juce::StringArray remove_radium_port_names(const juce::StringArray &devices)
+{
+	juce::StringArray ret;
+
+	for(int i=0;i<devices.size();i++)
+		if (!is_radium_port_name(devices[i]))
+			ret.add(devices[i]);
+
+	return ret;
+}
+
 const char **MIDI_OS_getInputPortNames(int *retsize){ // returns all ports that's possible to connect to (whether we are connected or not)
-  juce::StringArray devices = juce::MidiInput::getDevices();
+  juce::StringArray devices = remove_radium_port_names(juce::MidiInput::getDevices());
   return string_array_to_char_array(devices, retsize);
 }
 
 
 const char **MIDI_OS_getOutputPortNames(int *retsize){ // returns all ports that's possible to connect to (whether we are connected or not)
-  juce::StringArray devices = juce::MidiOutput::getDevices();
+  juce::StringArray devices = remove_radium_port_names(juce::MidiOutput::getDevices());
   return string_array_to_char_array(devices, retsize);
 }
 
 const char *MIDI_OS_getDefaultOutputPort(void){
-  juce::StringArray devices = juce::MidiOutput::getDevices();
+  juce::StringArray devices = remove_radium_port_names(juce::MidiOutput::getDevices());
   if (devices.size()==0)
     return NULL;
+
+  int device_id = juce::MidiOutput::getDefaultDeviceIndex();
+  if (device_id < 0 || device_id >= devices.size())
+    device_id = 0;
   
-  return talloc_strdup(devices[juce::MidiOutput::getDefaultDeviceIndex()].toUTF8());
+  return talloc_strdup(devices[device_id].toUTF8());
 }
 
 const symbol_t *MIDI_OS_get_port_name(const char *name_c){

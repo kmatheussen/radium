@@ -482,11 +482,16 @@ struct MidiPort *MIDIgetPort(struct Tracker_Windows *window,ReqType reqtype,stru
     name = MIDIrequestPortName(window,reqtype,false,program_state_is_valid);
   }
 
+  // Store the normalized name, without JUCE's "Radium: " prefix. Ports stored
+  // in older songs can have that prefix, and would otherwise show up as a
+  // second port next to the real device.
+  const symbol_t *port_name = MIDI_OS_get_port_name(name);
+
   struct MidiPort *midi_port = g_midi_ports;
 
   while (midi_port != NULL) {
-    if(!strcmp(midi_port->name,name)) {
-      printf("Found existing midi_port for %s\n",name);
+    if(!strcmp(midi_port->name,port_name->name)) {
+      printf("Found existing midi_port for %s\n",port_name->name);
       break;
     }
     midi_port = midi_port->next;
@@ -494,8 +499,8 @@ struct MidiPort *MIDIgetPort(struct Tracker_Windows *window,ReqType reqtype,stru
 
   if (midi_port == NULL){
     midi_port = (struct MidiPort*)talloc(sizeof(struct MidiPort));
-    midi_port->name = talloc_strdup(name);
-    midi_port->port = MIDIPORT_open_output(name, true, true);
+    midi_port->name = talloc_strdup(port_name->name);
+    midi_port->port = MIDIPORT_open_output(port_name->name, true, true);
     created_new_port = true;
   }
 
