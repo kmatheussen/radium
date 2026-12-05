@@ -25,19 +25,21 @@
   ;;(newline)
   ;;(c-display "<<--------\n\n\n")
 
-  (define (get-keybinding-popup-func funcname args ra-funcname-is-in-python-format)
+  (define (get-keybinding-popup-func funcname args ra-funcname-is-in-python-format selected-display-keybinding)
     ;;(c-display "----------------------FUNCNAME:" funcname ". ra-funciname-python: " ra-funcname-is-in-python-format)
-    (define extra (and funcname
+    ;; Build the keybinding configuration menu lazily, when the entry is
+    ;; right-clicked, instead of for every menu entry during menu construction.
+    (and funcname
+         (lambda ()
+           (popup-menu (<-> "-------\"" funcname "\"")
                        (get-keybinding-configuration-popup-menu-entries :ra-funcname funcname
                                                                         :args args
                                                                         :focus-keybinding (if ra-funcname-is-in-python-format
                                                                                               "FOCUS_EDITOR FOCUS_MIXER FOCUS_SEQUENCER"
                                                                                               #f)
-                                                                        :ra-funcname-is-in-python-format ra-funcname-is-in-python-format)))
-    (and extra
-         (lambda ()
-           (popup-menu (<-> "---------Configure keybindings for " funcname)
-                       extra
+                                                                        :ra-funcname-is-in-python-format ra-funcname-is-in-python-format
+                                                                        :selected-display-keybinding selected-display-keybinding
+                                                                        :list-all-keybindings #f)
                        "-------------"
                        "Help keybindings" show-keybinding-help-window))))
 
@@ -118,10 +120,15 @@
                                 keybinding-func)))
 
                        ((eq? :python-ra-command arg2)
-                        (loop (cons text
-                                    (cddddr args))
-                              (and (caddr args)
-                                   (get-keybinding-popup-func (caddr args) (cadddr args) #t))))
+                        (let* ((rest (cddddr args))
+                               (selected-display-keybinding
+                                (and (pair? rest)
+                                     (eq? (car rest) :shortcut)
+                                     (pair? (cdr rest))
+                                     (cadr rest))))
+                          (loop (cons text rest)
+                                (and (caddr args)
+                                     (get-keybinding-popup-func (caddr args) (cadddr args) #t selected-display-keybinding)))))
                        
                        ((eq? :shortcut arg2)
                         ;;(c-display "----------args:" args)
@@ -148,7 +155,7 @@
                                                                  '())))
                                       
                                       ;;(c-display "FUNCNAME/AERGS:" funcname func-args)
-                                      (get-keybinding-popup-func funcname func-args #f))))))
+                                      (get-keybinding-popup-func funcname func-args #f keybinding))))))
                  
                        ((procedure? arg2)
                         (let* ((funcname (get-procedure-name arg2))
@@ -158,7 +165,7 @@
                                                      (and funcname
                                                           (not (string=? funcname ""))
                                                           (defined? (string->symbol funcname))
-                                                          (get-keybinding-popup-func funcname '() #f)))))
+                                                          (get-keybinding-popup-func funcname '() #f keybinding)))))
                             `(,(cond ((not (string=? keybinding ""))
                                       (<-> "[shortcut]" keybinding "[/shortcut]" text))
                                      ((and keybinding-func

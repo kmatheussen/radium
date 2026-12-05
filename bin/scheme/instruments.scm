@@ -1960,15 +1960,10 @@
         (push-back! *track-instrument-plugin-submenu-cache* (list key parsed))
         parsed)))
 
-(define *plugin-registry-submenu-keybindings* #f)
-(define *plugin-registry-submenu-has-been-prewarmed* #f)
-
 (define (prewarm-track-instrument-popup-menu)
   (get-cached-track-instrument-plugin-submenu
    (make-instrument-conf :connect-to-main-pipe #t
-                         :parentgui -1))
-  (set! *plugin-registry-submenu-has-been-prewarmed* #t)
-  (set! *plugin-registry-submenu-keybindings* (get-keybindings-as-assoc-list)))
+                         :parentgui -1)))
 
 ;; Pre-build the "Insert plugin" sub menu used when right-clicking a module in the
 ;; modular mixer. get-insert-plugin-entry uses parentgui -2 and must-have-inputs #t,
@@ -1981,11 +1976,9 @@
                                      :parentgui -2)))
             (list #f #t)))
 
-;; Shortcut labels are part of the parsed menus. Clear both plugin sub menu caches when
-;; the keybindings actually change (not merely when they are reloaded with the same
-;; contents), so the cached menus don't display outdated shortcuts. If the menus were
-;; already prewarmed during startup, warm them again immediately. Otherwise the reloads
-;; that happen shortly after startup would clear the prewarmed cache.
+;; Shortcut labels are part of the parsed menus. Invalidate both plugin sub menu
+;; caches when the keybindings change; they are rebuilt lazily when the menus are
+;; next opened.
 (define (clear-plugin-registry-submenu-caches)
   (set! *plugin-registry-submenu-cache-generation* -1)
   (set! *plugin-registry-submenu-cache* '())
@@ -1994,13 +1987,7 @@
 
 (add-reload-keybindings-callback
  (lambda ()
-   (define keybindings (get-keybindings-as-assoc-list))
-   (when (not (equal? keybindings *plugin-registry-submenu-keybindings*))
-     (clear-plugin-registry-submenu-caches)
-     (set! *plugin-registry-submenu-keybindings* keybindings)
-     (when *plugin-registry-submenu-has-been-prewarmed*
-       (prewarm-track-instrument-popup-menu)
-       (prewarm-module-insert-plugin-popup-menu)))))
+   (clear-plugin-registry-submenu-caches)))
 
 (delafina (get-insert-plugin-entry :instrument-id
                                    :enabled #t

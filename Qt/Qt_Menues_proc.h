@@ -23,6 +23,7 @@ extern QMenuBar *g_main_menu_bar;
 extern QMenuBar *g_main_menu_bar_right; // Second menu bar, used to place menus to the right of the notch when the window is full screen on a mac with a notch.
 
 void initMenues(QMenuBar *base_menu);
+void GFX_ClearMainMenus(void);
 void GFX_AddMenuMenu(const char *name, QMenu *mymenu);
 void GFX_SetMenuFontsAgain(void);
 

@@ -390,6 +390,10 @@
 
 (define *main-menu-items* #f)
 
+;; The keybindings the native main menus were built from. Used to avoid
+;; rebuilding the menus when a keybinding reload doesn't change anything.
+(define *main-menus-keybindings* #f)
+
 (define (get-main-menu-items)
   (when (not *main-menu-items*)
     (set! *main-menu-items* (get-menu-items2)))
@@ -474,35 +478,68 @@
                          (open-main-menu-search-popup-from-options menus-options generation)))))
                 #f)))))
 
-;; The keybindings that the cached search popup data (*main-menu-search-options* and
-;; *main-menu-search-popup-args*) was built from. #f means it hasn't been built yet.
-(define *main-menu-search-keybindings* #f)
-
-;; Rebuilds the cached search popup data. Called when the keybindings have changed.
-(define (rebuild-main-menu-search-popup)
-  ;; Must re-parse the menus since shortcuts are part of the parsed data.
+;; Invalidates the cached search popup data. It is rebuilt lazily when the
+;; hamburger/search popup is next opened, so changing a keybinding doesn't
+;; have to reparse all menus and rebuild every menu entry right away.
+(define (invalidate-main-menu-search-popup)
   (set! *main-menu-items* #f)
-  (define menus-options
-    (map (lambda (menu)
-           (cons (menu :text)
-                 (parse-popup-menu-options
-                  (get-popup-menu-items-from-menu-items (menu :sub-menu)))))
-         (get-main-menu-items)))
-  (set! *main-menu-search-options* menus-options)
-  (make-main-menu-search-popup-args menus-options)
-  (set! *main-menu-search-keybindings* (get-keybindings-as-assoc-list)))
+  (set! *main-menu-search-options* #f)
+  (set! *main-menu-search-popup-args* #f))
 
-;; Shortcuts are part of the cached data, so it must be rebuilt if the keybindings changed.
-;; The data is built during program startup (see generate-main-menus), and this callback
-;; only rebuilds it when the keybindings actually changed, so that opening the hamburger
-;; menu never has to wait for it.
-(add-reload-keybindings-callback (lambda ()
-                                   (when (not (equal? (get-keybindings-as-assoc-list)
-                                                      *main-menu-search-keybindings*))
-                                     ;; If the data hasn't been built yet, generate-main-menus
-                                     ;; will build it later using the new keybindings.
-                                     (when *main-menu-search-options*
-                                       (rebuild-main-menu-search-popup)))))
+;; Builds the native main menus and returns the parsed menu options for the
+;; search popup.
+(define (build-main-menus)
+  (define menus-options '())
+  (for-each (lambda (menu)
+              (define menu-items (get-popup-menu-items-from-menu-items (menu :sub-menu)))
+              (define menu-options (parse-popup-menu-options menu-items))
+              (apply ra:add-menu-menu2
+                     (cons (menu :text)
+                           (get-popup-menu-args-from-options menu-options)))
+              (set! menus-options
+                    (append menus-options
+                            (list (cons (menu :text)
+                                        menu-options))))
+              (<ra> :go-previous-menu-level))
+            (get-main-menu-items))
+  (set! *main-menus-keybindings* (get-keybindings-as-assoc-list))
+  menus-options)
+
+;; Rebuilds the native main menus after the keybindings have changed. The
+;; search popup is invalidated and rebuilt lazily when it is next opened.
+(define (rebuild-main-menus)
+  ;; The cached menu items contain the keybindings, so they must be reparsed.
+  (set! *main-menu-items* #f)
+  (<ra> :clear-main-menus)
+  (build-main-menus)
+  ;; The menu items cache now contains the new keybindings. Only the search
+  ;; popup data needs to be rebuilt lazily.
+  (set! *main-menu-search-options* #f)
+  (set! *main-menu-search-popup-args* #f))
+
+(define *main-menus-rebuild-scheduled* #f)
+
+;; Rebuilding the native menus takes a little while. Do it from the event loop
+;; after the keybinding change has completed, instead of blocking the change.
+(define (schedule-main-menus-rebuild)
+  (invalidate-main-menu-search-popup)
+  (when (not *main-menus-rebuild-scheduled*)
+    (set! *main-menus-rebuild-scheduled* #t)
+    (<ra> :schedule 0
+          (lambda ()
+            (set! *main-menus-rebuild-scheduled* #f)
+            (rebuild-main-menus)
+            #f))))
+
+(add-reload-keybindings-callback
+ (lambda ()
+   ;; The startup workaround in init.scm reloads the keybindings several times
+   ;; without changing anything. Only rebuild when the keybindings differ, so
+   ;; those reloads don't close an open main menu.
+   (when (and *main-menus-keybindings*
+              (not (equal? *main-menus-keybindings*
+                           (get-keybindings-as-assoc-list))))
+     (schedule-main-menus-rebuild))))
 
 ;; Called from the hamburger button in the bottom bar and from the left alt key.
 (define (FROM_C-popup-main-menus)
@@ -530,24 +567,10 @@
 
 (define (generate-main-menus)
   (<ra> :wait-until-nsm-has-inited)
-  (define menus-options '())
-  (for-each (lambda (menu)
-              (define menu-items (get-popup-menu-items-from-menu-items (menu :sub-menu)))
-              (define menu-options (parse-popup-menu-options menu-items))
-              (apply ra:add-menu-menu2
-                     (cons (menu :text)
-                           (get-popup-menu-args-from-options menu-options)))
-              ;; Cache the options for the search popup.
-              (set! menus-options
-                    (append menus-options
-                            (list (cons (menu :text)
-                                        menu-options))))
-              (<ra> :go-previous-menu-level))
-            (get-main-menu-items))
+  (define menus-options (build-main-menus))
   (set! *main-menu-search-options* menus-options)
   ;; Also build the search popup args now, so the first open of the hamburger menu doesn't have to wait.
   (make-main-menu-search-popup-args menus-options)
-  (set! *main-menu-search-keybindings* (get-keybindings-as-assoc-list))
   ;; Pre-building these caches makes the first open of the corresponding popup
   ;; menus fast, but it is expensive and delays startup. DEBUG builds mostly
   ;; build the caches lazily on first use instead, but pre-warm occasionally
