@@ -3065,9 +3065,12 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
                                            :parentgui -1))
   (define (callback descr)
     (LOAD (<ra> :create-audio-instrument-from-description descr)))
+
+  (define favourites
+    (get-favourite-plugin-menu-entries callback assign-new-instrument-for-track))
   
   (list
-   "----------Create a new instrument"
+   "----------Common instruments"
    (list "Sample Player"
          :shortcut assign-sampler-for-track
          (lambda ()
@@ -3076,21 +3079,7 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
          :shortcut assign-fluid-drum-instrument-for-track
          (lambda ()
            (LOAD (<ra> :create-audio-instrument "FluidSynth" "FluidSynth"))))
-   (list "Faust Dev 2"
-         :shortcut assign-faust-dev-2-instrument-for-track
-         (lambda ()
-           (LOAD (<ra> :create-audio-instrument "Faust Dev 2" "Faust Dev 2"))))
-   (if (not (<ra> :release-mode))
-       (list "Pd2: Simple midi synth"
-             :shortcut assign-pd2-simple-midi-synth-instrument-for-track
-             (lambda ()
-               (LOAD (<ra> :create-audio-instrument "Pd2" "Simple Midi Synth"))))
-       #f)
-   ;;(if (<ra> :has-pure-data)
-   ;;    (list "<New Pd Instrument>" (lambda ()
-   ;;                                  (LOAD (<ra> :create-audio-instrument "Pd" "Simple Midi Synth"))))
-   ;;    #f)
-   "----------------" 
+   "----------Browse" 
    (list "From plugin manager..."
          :shortcut assign-instrument-for-track-from-plugin-manager
          (lambda ()
@@ -3101,23 +3090,35 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
    
    ;;"From list of favourites" (lambda ()
    ;;                            (show-favourites-menu :callback callback :shortcut-func assign-new-instrument-for-track))
-(list "From list of most frequently used instruments..."
-          :enabled (not (null? (get-favourite-plugin-menu-entries callback assign-new-instrument-for-track)))
-          :shortcut assign-instrument-for-track-from-most-frequently-used-instruments
-          (lambda ()
-            (show-favourites-menu :callback callback :shortcut-func assign-new-instrument-for-track)))
+   (list "Most used"
+         (if (null? favourites)
+             (list (list "(None)" :enabled #f (lambda () #f)))
+             favourites))
    
-   "----------------"
+   "----------Load preset"
    (list "From preset file (.rec/.mrec)..."
          :shortcut assign-instrument-for-track-from-preset
          (lambda ()
            (request-select-instrument-preset -1 (<ra> :create-illegal-instrument) #t callback)))
    
-   "-----------------"
+   "----------MIDI"
    (list "New MIDI Instrument"
          :shortcut assign-MIDI-instrument-for-track
          (lambda ()
            (LOAD (<ra> :create-midi-instrument "Unnamed"))))
+   "----------Development" 
+   (list "Faust Dev 2"
+         :shortcut assign-faust-dev-2-instrument-for-track
+         (lambda ()
+           (LOAD (<ra> :create-audio-instrument "Faust Dev 2" "Faust Dev 2"))))
+   (list "Pd 2"
+         :shortcut assign-pd2-simple-midi-synth-instrument-for-track
+         (lambda ()
+           (LOAD (<ra> :create-audio-instrument "Pd2" "Simple Midi Synth"))))
+   ;;(if (<ra> :has-pure-data)
+   ;;    (list "<New Pd Instrument>" (lambda ()
+   ;;                                  (LOAD (<ra> :create-audio-instrument "Pd" "Simple Midi Synth"))))
+   ;;    #f)
    "----------Use an existing instrument"
    "All" (get-instrument-entries #f)
    "----------Clone an existing instrument"
