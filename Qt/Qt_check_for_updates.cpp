@@ -106,6 +106,34 @@ static void maybeInformAboutNewVersion(QString newestversion = "3.5.1"){
 
 
 
+// Sent with the update-check requests so the server can distinguish them
+// from bots and other HTTP clients. This is a statistics marker, not a
+// security credential: Radium is open source, so the value is public.
+// Must match the UPDATE_CHECK_SECRET secret configured for the
+// download-radium worker.
+#define UPDATE_CHECK_SECRET "33060ec869725dc9cf6785300d295360464e8e10bb9e79788e68b3463028e0d1"
+
+#if defined(FOR_LINUX)
+#  define UPDATE_CHECK_PLATFORM "linux"
+#elif defined(FOR_WINDOWS)
+#  define UPDATE_CHECK_PLATFORM "windows"
+#elif defined(FOR_MACOSX)
+#  define UPDATE_CHECK_PLATFORM "macos"
+#else
+#  define UPDATE_CHECK_PLATFORM "unknown"
+#endif
+
+#if defined(RELEASE)
+static QByteArray update_check_headers(void){
+  return QString("User-Agent: Radium/" RADIUM_VERSION "\r\n"
+                 "X-Radium-Client: update-check/1\r\n"
+                 "X-Radium-Version: " RADIUM_VERSION "\r\n"
+                 "X-Radium-Platform: " UPDATE_CHECK_PLATFORM "\r\n"
+                 "X-Radium-Secret: " UPDATE_CHECK_SECRET)
+    .toUtf8();
+}
+#endif
+
 #include <QThread>
 #include <QTimer>
 #include "../audio/Juce_plugins_proc.h"
@@ -124,13 +152,14 @@ namespace{
 
     void run() override {
 #if defined(RELEASE)
+      const QByteArray headers = update_check_headers();
 #  if defined(FOR_LINUX)
       // Must use http and not https since JUCE on Linux is built with JUCE_USE_CURL=0
-      ATOMIC_SET(gakk, JUCE_download("http://download.radium.dog/latest-version"));
-      ATOMIC_SET(gakk2, JUCE_download("http://download.radium.dog/unstable-versions"));
+      ATOMIC_SET(gakk, JUCE_download_with_headers("http://download.radium.dog/latest-version", headers.constData()));
+      ATOMIC_SET(gakk2, JUCE_download_with_headers("http://download.radium.dog/unstable-versions", headers.constData()));
 #  else
-      ATOMIC_SET(gakk, JUCE_download("https://download.radium.dog/latest-version"));
-      ATOMIC_SET(gakk2, JUCE_download("https://download.radium.dog/unstable-versions"));
+      ATOMIC_SET(gakk, JUCE_download_with_headers("https://download.radium.dog/latest-version", headers.constData()));
+      ATOMIC_SET(gakk2, JUCE_download_with_headers("https://download.radium.dog/unstable-versions", headers.constData()));
 #  endif
 #else
       ATOMIC_SET(gakk, strdup(""));

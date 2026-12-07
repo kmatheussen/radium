@@ -3204,16 +3204,31 @@ bool JUCE_native_gui_grabs_keyboard(void){
   return g_num_visible_plugin_windows > 0 && g_vst_grab_keyboard;
 }
 
-char *JUCE_download(const char *url_url){
+char *JUCE_download_with_headers(const char *url_url, const char *headers){
   juce::URL url(url_url);
-  
-  juce::String text =
-    url
-    //    .withParameter("C", "M")
-    //  .withParameter("O", "D")
-    .readEntireTextStream();
+
+  juce::String text;
+
+  if (headers != NULL && headers[0] != '\0') {
+    auto options =
+      juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+      .withExtraHeaders(headers);
+
+    if (auto stream = url.createInputStream(options)) // [NO_IF_=_WARNING]
+      text = stream->readEntireStreamAsString();
+  } else {
+    text =
+      url
+      //    .withParameter("C", "M")
+      //  .withParameter("O", "D")
+      .readEntireTextStream();
+  }
 
   return strdup(text.toRawUTF8());
+}
+
+char *JUCE_download(const char *url_url){
+  return JUCE_download_with_headers(url_url, NULL);
 }
 
 bool JUCE_current_thread_is_message_thread(void){
