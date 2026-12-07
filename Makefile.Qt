@@ -626,6 +626,24 @@ QT_MAJOR:=$(shell echo $(QT_VERSION) | cut -d'.' -f1)
 QT_MINOR:=$(shell echo $(QT_VERSION) | cut -d'.' -f2)
 QT_SUB:=$(shell echo $(QT_VERSION) | cut -d'.' -f3)
 
+# Qt's installed headers keep their source timestamps, which can be older than
+# existing object files and precompiled headers after a Qt upgrade. Keep the
+# current Qt version in a stamp file and make it a build dependency, so any
+# Qt version change updates the stamp and rebuilds everything compiled against
+# the previous Qt. The recipe only touches the stamp when the version changes.
+QT_VERSION_STAMP = $(T)qt-version.stamp
+$(QT_VERSION_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(QT_VERSION)' > $@.tmp
+	@if test "$$(cat $@ 2>/dev/null)" = '$(QT_VERSION)'; then \
+		rm -f $@.tmp; \
+	else \
+		mv $@.tmp $@; \
+	fi
+
+.PHONY: FORCE
+FORCE:
+
 QT_HEADERS_DIR:=$(shell $(QMAKE) -query QT_INSTALL_HEADERS)
 
 PRIVATE_QT_CORE_HEADERS=$(QT_HEADERS_DIR)/QtCore/$(QT_VERSION)
@@ -794,7 +812,7 @@ OBJ = $(OBJ12) $(OBJ_ES) $(OBJ1) $(OBJ2) $(OBJ3) $(OBJ4) $(OBJ5) $(OBJ6) $(OBJ7)
 
 #-------------------KARSJK-------------------------------
 
-BUILD_DEPENDENCIES = $(CD)keyboard_sub_ids.h dependencies_ok flagopts.opt buildtype.opt $(API)s7_types.h $(API)radium_proc.h
+BUILD_DEPENDENCIES = $(CD)keyboard_sub_ids.h dependencies_ok flagopts.opt buildtype.opt $(API)s7_types.h $(API)radium_proc.h $(QT_VERSION_STAMP)
 
 PROGRAM_MODULES = $(RADIUM_BIN) bin/radium_crashreporter bin/protoconfparser.py bin/protos.conf bin/radium_error_message bin/radium_progress_window bin/radium_check_jack_status bin/radium_plugin_scanner bin/scheme/api_protos.scm bin/color.frag.qsb bin/color.vert.qsb bin/texture_vertex.qsb bin/texture_fragment.qsb # bin/radium_check_opengl 
 OBJECT_DEPENDENCIES = $(BUILD_DEPENDENCIES)
