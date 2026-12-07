@@ -4667,10 +4667,6 @@ int radium_main(const char *arg){
 
   schedule_set_editor_focus(100);
 
-  QTimer::singleShot(100, []{
-      MIDI_handle_missing_editor_input_ports();
-    });
-
 #if defined(FOR_WINDWS)
   // Probably makes no difference.
   OS_WINDOWS_set_key_window((void*)g_main_window->winId());

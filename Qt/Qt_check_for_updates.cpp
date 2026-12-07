@@ -5,6 +5,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <QByteArray>
 #include <QFile>
 #include <QApplication>
 #include <QMessageBox>

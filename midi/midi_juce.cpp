@@ -39,6 +39,7 @@ struct MidiOutputPortOs{
 struct MidiInputPortOs : juce::MidiInputCallback{
   std::unique_ptr<juce::MidiInput> _midi_input;
   const symbol_t *_port_name;
+  bool _is_virtual = false;
     
   MidiInputPortOs(const symbol_t *port_name)
     : _port_name(port_name)
@@ -359,12 +360,16 @@ radium::MidiInputPortOs *MIDI_OS_create_input_port(const symbol_t *port_name, bo
   
   radium::MidiInputPortOs *midi_input_callback = new radium::MidiInputPortOs(port_name);
 
+  bool is_virtual = false;
+
   if (device_id>=0)
     midi_input_callback->_midi_input = juce::MidiInput::openDevice(device_id, midi_input_callback);
   
 #if !JUCE_WINDOWS
-  else if (create_new_if_not_existing)
+  else if (create_new_if_not_existing) {
     midi_input_callback->_midi_input = juce::MidiInput::createNewDevice(name, midi_input_callback);
+    is_virtual = true;
+  }
 #endif
   
   if (midi_input_callback->_midi_input.get()==NULL){
@@ -377,6 +382,8 @@ radium::MidiInputPortOs *MIDI_OS_create_input_port(const symbol_t *port_name, bo
 
   }
 
+  midi_input_callback->_is_virtual = is_virtual;
+
   midi_input_callback->_midi_input->start();
 
   return midi_input_callback;
@@ -388,5 +395,80 @@ void MIDI_OS_delete_input_port(radium::MidiInputPortOs *port){
 
 void MIDI_OS_delete_output_port(radium::MidiOutputPortOs *port){
   delete port;
+}
+
+bool MIDI_OS_is_input_port_still_available(radium::MidiInputPortOs *port)
+{
+  if (port == NULL || port->_midi_input.get() == NULL)
+    return false;
+
+  if (port->_is_virtual)
+    return true;
+
+  const juce::String identifier = port->_midi_input->getIdentifier();
+
+  for (const juce::MidiDeviceInfo &device : juce::MidiInput::getAvailableDevices())
+    if (device.identifier == identifier)
+      return true;
+
+  return false;
+}
+
+namespace{
+  juce::MidiDeviceListConnection *g_input_device_list_connection = NULL;
+
+  void *create_input_device_list_connection(void *arg)
+  {
+    MIDI_OS_input_device_change_callback_t callback = *(MIDI_OS_input_device_change_callback_t*)arg;
+
+    // JUCE invokes the callback on the message thread. The connection must also
+    // be created and destroyed there.
+    g_input_device_list_connection = new juce::MidiDeviceListConnection(
+        juce::MidiDeviceListConnection::make([callback](){
+            callback();
+          }));
+
+    return NULL;
+  }
+
+  void *delete_input_device_list_connection(void *arg)
+  {
+    delete static_cast<juce::MidiDeviceListConnection*>(arg);
+    return NULL;
+  }
+}
+
+void MIDI_OS_start_monitoring_input_devices(MIDI_OS_input_device_change_callback_t callback)
+{
+  if (g_input_device_list_connection != NULL)
+    return;
+
+  juce::MessageManager *message_manager = juce::MessageManager::getInstanceWithoutCreating();
+  if (message_manager == NULL)
+    return;
+
+  if (message_manager->isThisTheMessageThread())
+    create_input_device_list_connection(&callback);
+  else
+    message_manager->callFunctionOnMessageThread(create_input_device_list_connection, &callback);
+}
+
+void MIDI_OS_stop_monitoring_input_devices(void)
+{
+  juce::MidiDeviceListConnection *connection = g_input_device_list_connection;
+
+  if (connection == NULL)
+    return;
+
+  g_input_device_list_connection = NULL;
+
+  juce::MessageManager *message_manager = juce::MessageManager::getInstanceWithoutCreating();
+  if (message_manager == NULL)
+    return;
+
+  if (message_manager->isThisTheMessageThread())
+    delete_input_device_list_connection(connection);
+  else
+    message_manager->callFunctionOnMessageThread(delete_input_device_list_connection, connection);
 }
 

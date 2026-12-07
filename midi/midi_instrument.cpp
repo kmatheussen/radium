@@ -815,58 +815,6 @@ int MIDISetInputPort(bool program_state_is_valid){
   return 0;
 }
 
-void MIDI_handle_missing_editor_input_ports(void){
-  static bool has_handled = false;
-
-  if (has_handled)
-    return;
-
-  has_handled = true;
-
-  if (g_user_interaction_enabled==false)
-    return;
-
-  int num_ports;
-  const char **portnames = MIDIPORT_get_editor_input_ports(&num_ports);
-
-  for(int i = 0 ; i < num_ports ; i++){
-    const char *portname = portnames[i];
-
-    // The entry could have been assigned or deleted by an earlier iteration.
-    if (!MIDI_has_editor_input_port(portname))
-      continue;
-
-    if (MIDI_editor_input_port_is_open(portname))
-      continue;
-
-    // The device might have appeared while Radium was starting up.
-    if (MIDI_editor_input_port_try_open(portname)){
-      PREFERENCES_update();
-      continue;
-    }
-
-    vector_t v = {};
-
-    int dont_use = VECTOR_push_back(&v, "Don't use (keep it saved)");(void)dont_use;
-    int assign   = VECTOR_push_back(&v, "Assign another port...");
-    int delete_port = VECTOR_push_back(&v, "Delete");
-
-    int result = GFX_Message2(&v,
-                              true,
-                              "The saved MIDI input port \"%s\" is not available.\n"
-                              "\n"
-                              "What do you want to do?",
-                              portname);
-
-    if (result==assign){
-      MIDI_assign_editor_input_port_interactive(portname, true);
-    } else if (result==delete_port){
-      MIDI_remove_editor_input_port(portname);
-      PREFERENCES_update();
-    }
-  }
-}
-
 int MIDI_initInstrumentPlugIn(struct Instruments *instrument){
 
   MIDI_set_use_0x90_for_note_off(SETTINGS_read_int("use_0x90_for_note_off",0)==0?false:true);
