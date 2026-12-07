@@ -260,6 +260,12 @@ public:
 		update_tune_button();
 		QObject::connect(_confirm_yes_button, &QPushButton::clicked, [this](){ answer_confirmation(true); });
 		QObject::connect(_confirm_no_button, &QPushButton::clicked, [this](){ answer_confirmation(false); });
+		// Follow the mouse as soon as a button is pressed. Otherwise the focus
+		// watchdog would move focus back to the selected button between the
+		// press and the release; QAbstractButton::focusOutEvent then clears the
+		// pressed state and the click is never emitted.
+		QObject::connect(_confirm_yes_button, &QPushButton::pressed, [this](){ if (_confirmation_pending) set_confirmation_choice(0); });
+		QObject::connect(_confirm_no_button, &QPushButton::pressed, [this](){ if (_confirmation_pending) set_confirmation_choice(1); });
 
 		// The confirmation is keyboard-only. Window shortcuts make Left,
 		// Right, Return and Escape work no matter which control in the window
@@ -279,7 +285,7 @@ public:
 		QObject::connect(_right_shortcut, &QShortcut::activated, [this](){ if (_confirmation_pending) set_confirmation_choice(1); });
 		QObject::connect(_return_shortcut, &QShortcut::activated, [this](){ if (_confirmation_pending) answer_confirmation(_confirmation_choice == 0); });
 		QObject::connect(_enter_shortcut, &QShortcut::activated, [this](){ if (_confirmation_pending) answer_confirmation(_confirmation_choice == 0); });
-		QObject::connect(_escape_shortcut, &QShortcut::activated, [this](){ if (_confirmation_pending) answer_confirmation(false); });
+		QObject::connect(_escape_shortcut, &QShortcut::activated, [this](){ if (_confirmation_pending) answer_confirmation(false, false); });
 
 		// Focus changes (fullscreen toggling, window activation, an editor
 		// focus update scheduled by Radium) can silently release the keyboard
@@ -437,16 +443,20 @@ protected:
 				}
 				if (key_event->key() == Qt::Key_Escape)
 				{
-					answer_confirmation(false);
+					answer_confirmation(false, false);
 					return true;
 				}
 			}
 
 			// Clicking the transcript is useful for selecting/copying output,
-			// but typing there does nothing. Escape returns to the input line.
+			// but typing there does nothing. Escape returns to the input line,
+			// or declines the pending question and releases the keyboard.
 			if (watched == _transcript && key_event->key() == Qt::Key_Escape)
 			{
-				_prompt_edit->setFocus();
+				if (_confirmation_pending)
+					answer_confirmation(false, false);
+				else
+					_prompt_edit->setFocus();
 				return true;
 			}
 		}
@@ -818,11 +828,21 @@ private:
 		_confirm_no_button->setText(_confirmation_choice == 1 ? "[X] No" : "[ ] No");
 
 		QPushButton *selected = _confirmation_choice == 0 ? _confirm_yes_button : _confirm_no_button;
+
+		// Never take focus away from one of the two answer buttons. A user may
+		// be pressing the other button, and moving focus during the press makes
+		// Qt cancel the click (see the pressed connections in the constructor).
+		if (_confirm_yes_button->hasFocus() || _confirm_no_button->hasFocus())
+			return;
+
 		if (!selected->hasFocus())
 			selected->setFocus();
 	}
 
-	void answer_confirmation(bool yes)
+	// If 'return_focus' is false, the keyboard is given back to the editor
+	// instead of moving it to the prompt. Escape uses this, so it always
+	// provides a way out of the confirmation.
+	void answer_confirmation(bool yes, bool return_focus = true)
 	{
 		if (!_confirmation_pending)
 			return;
@@ -844,7 +864,17 @@ private:
 			callback(yes);
 
 		update_controls();
-		focus_prompt_if_visible();
+		if (return_focus)
+			focus_prompt_if_visible();
+		else
+		{
+			// Move Qt focus away before releasing Radium's keyboard focus;
+			// otherwise the prompt keeps Qt focus while Radium's key filter
+			// sends the keys to the editor.
+			_prompt_edit->clearFocus();
+			set_editor_focus();
+			release_keyboard_focus();
+		}
 	}
 
 	// The transcript shows 9 text rows; the prompt entry row below counts as
