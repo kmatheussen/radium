@@ -1,3 +1,49 @@
+Changes 8.4.58 -> 8.4.61:
+* Menus: Fix not being able to change keybinding for
+  "Toggle Full Screen".
+* Menus: Don't display "Change keybinding..." option for menu
+  entries with non-changable keybindings such as "Left Alt * 2",
+  plus actually making it possible to add keybindings for such
+  menu entries.
+* Windows: Fix program icon not being displayed in the taskbar
+  the first time the program is started.
+* MIDI: Don't check/ask for non-connected MIDI ports during
+  startup. Instead, just connect automatically if they become
+  available later, and disconnect automatically if they
+  disappear.
+* MIDI: Display connected status in the MIDI ports table in
+  preferences.
+* MIDI: Remove the "Assign" button for disconnected ports since
+  MIDI ports are now automatically connected and disconnected.
+* Editor: Finebrush the instrument selector popup menu a
+  little bit.
+* Linux: Fix binaries not always running if the system has an
+  incompatible Qt library pointed to by LD_LIBRARY_PATH.
+* Instruments: Turn the "visible" checkboxes around 180 degrees.
+* Instruments: Fix "Browser visible" checkbox being placed to the
+  right instead of to the left of the browser for "Sample player"
+  and "Fluidsynth" instruments.
+* Keybindings: Support (more easily/conveniently) assigning more
+  than one keybinding for a function.
+* Keybindings: Speed up changing keybindings.
+* Menus: Speed up showing new menu entries after changing
+  keybindings.
+* Linux: Update Qt from 6.10.1 to 6.12.1.
+* Windows: Update Qt from 6.11.1 to 6.12.1.
+* Linux/MIDI: Don't list internal "Radium: " MIDI ports to select
+  from for instruments when importing MIDI files, etc.
+* Import MIDI: Don't show error message if cancelling the file
+  requester.
+* Instruments: Add an "Outputs/etc. Visible" button to show/hide
+  mute/solo/etc./outputs section.
+* Instruments: Fix color for the arrow above the
+  "Mixer Strip Visible" button.
+* Instruments: Fix "Controls Visible" button being place to the
+  right of the controls instead of to the left of the controls.
+  Bug introduced in 8.4.58.
+
+
+
 Changes 8.4.55 -> 8.4.58:
 * Linux: Change the "Copy to clipboard" button to only copy the
   "apt install ..." command in the dependencies checks.
