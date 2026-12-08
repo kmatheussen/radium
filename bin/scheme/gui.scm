@@ -911,7 +911,7 @@
                      #f
                      #f
                      (if vertical-text
-                         90
+                         270
                          0)
                      #f
                      #t

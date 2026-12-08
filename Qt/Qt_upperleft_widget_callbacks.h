@@ -16,7 +16,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #pragma once
 
-#include "Qt_upperleft_widget.h"
+#include "uQt_upperleft_widget.h"
 #include "../common/undo_reltempomax_proc.h"
 #include "../common/reallines_proc.h"
 #include "../common/temponodes_proc.h"

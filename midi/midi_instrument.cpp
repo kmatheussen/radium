@@ -482,11 +482,16 @@ struct MidiPort *MIDIgetPort(struct Tracker_Windows *window,ReqType reqtype,stru
     name = MIDIrequestPortName(window,reqtype,false,program_state_is_valid);
   }
 
+  // Store the normalized name, without JUCE's "Radium: " prefix. Ports stored
+  // in older songs can have that prefix, and would otherwise show up as a
+  // second port next to the real device.
+  const symbol_t *port_name = MIDI_OS_get_port_name(name);
+
   struct MidiPort *midi_port = g_midi_ports;
 
   while (midi_port != NULL) {
-    if(!strcmp(midi_port->name,name)) {
-      printf("Found existing midi_port for %s\n",name);
+    if(!strcmp(midi_port->name,port_name->name)) {
+      printf("Found existing midi_port for %s\n",port_name->name);
       break;
     }
     midi_port = midi_port->next;
@@ -494,8 +499,8 @@ struct MidiPort *MIDIgetPort(struct Tracker_Windows *window,ReqType reqtype,stru
 
   if (midi_port == NULL){
     midi_port = (struct MidiPort*)talloc(sizeof(struct MidiPort));
-    midi_port->name = talloc_strdup(name);
-    midi_port->port = MIDIPORT_open_output(name, true, true);
+    midi_port->name = talloc_strdup(port_name->name);
+    midi_port->port = MIDIPORT_open_output(port_name->name, true, true);
     created_new_port = true;
   }
 
@@ -808,58 +813,6 @@ int MIDISetInputPort(bool program_state_is_valid){
       MIDI_editor_input_port_try_open(portname);
   }
   return 0;
-}
-
-void MIDI_handle_missing_editor_input_ports(void){
-  static bool has_handled = false;
-
-  if (has_handled)
-    return;
-
-  has_handled = true;
-
-  if (g_user_interaction_enabled==false)
-    return;
-
-  int num_ports;
-  const char **portnames = MIDIPORT_get_editor_input_ports(&num_ports);
-
-  for(int i = 0 ; i < num_ports ; i++){
-    const char *portname = portnames[i];
-
-    // The entry could have been assigned or deleted by an earlier iteration.
-    if (!MIDI_has_editor_input_port(portname))
-      continue;
-
-    if (MIDI_editor_input_port_is_open(portname))
-      continue;
-
-    // The device might have appeared while Radium was starting up.
-    if (MIDI_editor_input_port_try_open(portname)){
-      PREFERENCES_update();
-      continue;
-    }
-
-    vector_t v = {};
-
-    int dont_use = VECTOR_push_back(&v, "Don't use (keep it saved)");(void)dont_use;
-    int assign   = VECTOR_push_back(&v, "Assign another port...");
-    int delete_port = VECTOR_push_back(&v, "Delete");
-
-    int result = GFX_Message2(&v,
-                              true,
-                              "The saved MIDI input port \"%s\" is not available.\n"
-                              "\n"
-                              "What do you want to do?",
-                              portname);
-
-    if (result==assign){
-      MIDI_assign_editor_input_port_interactive(portname, true);
-    } else if (result==delete_port){
-      MIDI_remove_editor_input_port(portname);
-      PREFERENCES_update();
-    }
-  }
 }
 
 int MIDI_initInstrumentPlugIn(struct Instruments *instrument){

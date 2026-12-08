@@ -35,7 +35,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined(_WIN32)
+#if !defined(WIN32)
 #include <unistd.h>
 #define libpds2_close close
 #else
@@ -47,8 +47,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 // Declared here instead of including Pd's internal headers. Only available
 // when libpd is compiled with PDTHREADS (which Radium does).
+#if WIN32
+extern __declspec(dllimport) void sys_lock(void);
+extern __declspec(dllimport) void sys_unlock(void);
+#else
 extern void sys_lock(void);
 extern void sys_unlock(void);
+#endif
 extern int sys_pollgui(void);
 
 // Declared in Pd's s_stuff.h. Loads a library (a class binary or a library

@@ -673,7 +673,8 @@ build_qhttpserver() {
 
 #http://www.hpl.hp.com/personal/Hans_Boehm/gc/
 build_gc() {
-    GC_VERSION=8.2.8
+    GC_VERSION=8.2.12
+	#GC_VERSION=7.6.26
     LIBATOMIC_VERSION=7.8.0
     rm -fr gc-$GC_VERSION libatomic_ops-$LIBATOMIC_VERSION
     tar xvzf gc-$GC_VERSION.tar.gz

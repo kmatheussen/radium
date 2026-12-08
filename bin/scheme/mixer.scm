@@ -288,8 +288,6 @@
 
 (define *mixer-insert-sound-object-plugin-submenu-cache-generation* -1)
 (define *mixer-insert-sound-object-plugin-submenu-cache* '())
-(define *mixer-insert-sound-object-menu-keybindings* #f)
-(define *mixer-insert-sound-object-menu-has-been-prewarmed* #f)
 
 ;; The position is read from here when a plugin is selected, so the expensive parsed
 ;; "Instruments/effects" sub menu can be reused for every right-click position.
@@ -335,19 +333,14 @@
                          :include-load-preset #t
                          :must-have-inputs #f
                          :must-have-outputs #f
-                         :parentgui (<gui> :get-main-mixer-gui)))
-  (set! *mixer-insert-sound-object-menu-has-been-prewarmed* #t)
-  (set! *mixer-insert-sound-object-menu-keybindings* (get-keybindings-as-assoc-list)))
+                         :parentgui (<gui> :get-main-mixer-gui))))
 
 (add-reload-keybindings-callback
  (lambda ()
-   (define keybindings (get-keybindings-as-assoc-list))
-   (when (not (equal? keybindings *mixer-insert-sound-object-menu-keybindings*))
-     (set! *mixer-insert-sound-object-plugin-submenu-cache-generation* -1)
-     (set! *mixer-insert-sound-object-plugin-submenu-cache* '())
-     (set! *mixer-insert-sound-object-menu-keybindings* keybindings)
-     (when *mixer-insert-sound-object-menu-has-been-prewarmed*
-       (prewarm-mixer-insert-sound-object-popup-menu)))))
+   ;; The cached plugin submenu contains keybinding shortcuts. Invalidate it;
+   ;; it is rebuilt lazily when the menu is next opened.
+   (set! *mixer-insert-sound-object-plugin-submenu-cache-generation* -1)
+   (set! *mixer-insert-sound-object-plugin-submenu-cache* '())))
 
 (define (get-insert-sound-object-submenu-entries x y)
   (define instrconf (make-instrument-conf :x x

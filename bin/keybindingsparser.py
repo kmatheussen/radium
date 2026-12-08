@@ -632,6 +632,18 @@ class Parser:
         return self.linenum
         
 
+# The same command is compiled once per focus/mouse permutation. Cache the
+# compiled code so each unique command is only compiled once per program run.
+compiled_code_cache = {}
+
+def get_compiled_code(pythoncall):
+    handle = compiled_code_cache.get(pythoncall)
+    if handle is None:
+        handle = compile(pythoncall, '<string>', 'single')
+        compiled_code_cache[pythoncall] = handle
+    return handle
+
+
 def putCode(keyhandles,parser,commands,added_qualifiers):
     keys=parser.getKeys()+parser.getQualifiersWithoutFocusAndMouse()+added_qualifiers
     firstkey=keys.pop(0)
@@ -654,7 +666,7 @@ def putCode(keyhandles,parser,commands,added_qualifiers):
     if pythoncall=="ra.undo()":
         print "adding \"%s\", line: %d, firstkey: %d, keys: %s" % (pythoncall,parser.getCurrLineNum(),firstkey,keys)
         
-    if keyhandles[firstkey].addHandle(keys,compile(pythoncall,'<string>','single'))==False:
+    if keyhandles[firstkey].addHandle(keys,get_compiled_code(pythoncall))==False:
         # Note. This doesn't happen anymore. Redefining a keybinding is allowed.
         message = "Keybindings for command \"%s\" in line %d is already used" % (pythoncall , parser.getCurrLineNum())
         print message
@@ -679,7 +691,7 @@ def putMidiCode(parser, commands, added_qualifiers):
     command = " ".join(commands)
     pythoncall = commands[0] + "(" + ",".join(commands[1:]) + ")"
 
-    midikeyhandles[keybinding] = compile(pythoncall,'<string>','single')
+    midikeyhandles[keybinding] = get_compiled_code(pythoncall)
 
     ra.addKeybinding(command, keybinding)
 

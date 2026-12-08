@@ -21,7 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../audio/SoundPlugin_proc.h"
 #include "../audio/Pd_plugin_proc.h"
 
-#include "Qt_pd_controller_config_dialog.h"
+#include "uQt_pd_controller_config_dialog.h"
 
 
 static const int k_timer_interval_here4 = 50;

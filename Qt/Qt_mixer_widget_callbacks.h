@@ -227,7 +227,7 @@ public:
 };
 
 #define QGraphicsView MyQGraphicsView
-#include "Qt_mixer_widget.h"
+#include "uQt_mixer_widget.h"
 
 #include "mQt_mixer_direction_menu_callbacks.h"
 

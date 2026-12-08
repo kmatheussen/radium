@@ -24,7 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "../audio/Pd_plugin_proc.h"
 
-#include "Qt_patch_widget.h"
+#include "uQt_patch_widget.h"
 
 #ifdef USE_QT5
 #include <QStyleFactory>

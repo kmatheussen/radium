@@ -80,6 +80,9 @@ class RadiumMock:
     def getPathString(self, filename):
         return filename
 
+    def fileExists(self, filename):
+        return os.path.exists(filename)
+
 def get_radium_mock():
     radium = RadiumMock()
     radium.addNote3 = radium.addNote3
@@ -692,11 +695,17 @@ def import_midi_do(tracks, lpb=4, midi_port="", polyphonic=True):
 def get_tracks(filename):
     if filename=="":
         filename = radium.getLoadFilename("Choose midi file", "*.mid *.MID *.midi *.MIDI")
-    if not filename or filename=="" or radium.isIllegalFilepath(filename):
-        radium.addMessage("Could not find file \""+filename+"\".")
+        if not filename or filename=="" or radium.isIllegalFilepath(filename):
+            # The user cancelled the file requester. Not an error.
+            return False
+    if not filename or filename=="":
+        radium.addMessage("Could not find file.")
         return False
-    filename = radium.getPathString(filename)
-    tracks = midi.read_midifile(filename)
+    path = radium.getPathString(filename)
+    if not radium.fileExists(filename):
+        radium.addMessage("Could not find file \""+path+"\".")
+        return False
+    tracks = midi.read_midifile(path)
     return tracks
 
     

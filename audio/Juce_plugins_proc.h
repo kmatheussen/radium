@@ -44,6 +44,7 @@ extern LANGSPEC void *JUCE_lock(void);
 extern LANGSPEC void JUCE_unlock(void *lock);
 
 extern LANGSPEC char *JUCE_download(const char *url_url); // the returned pointer must be freed manually using free().
+extern LANGSPEC char *JUCE_download_with_headers(const char *url_url, const char *headers); // the returned pointer must be freed manually using free().
 extern LANGSPEC const char *JUCE_get_backtrace(void);
 extern LANGSPEC bool JUCE_open_external_web_browser(const char *urlstring);
 

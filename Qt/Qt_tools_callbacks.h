@@ -33,7 +33,7 @@
 
 #include "ScrollArea.hpp"
 
-#include "Qt_tools.h"
+#include "uQt_tools.h"
 
 
 namespace{

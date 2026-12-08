@@ -53,7 +53,7 @@ class Audio_instrument_wigdet;
 static Pd_Plugin_widget *AUDIOWIDGET_get_pd_plugin_widget(Audio_instrument_widget *audio_instrument_widget);
 */
 
-#include "Qt_audio_instrument_widget.h"
+#include "uQt_audio_instrument_widget.h"
 
 #include "Qt_instruments_proc.h"
 
@@ -477,7 +477,7 @@ public:
 
     if(plugin->type->num_outputs==0){
       filters_widget->setDisabled(true);
-      outputs_widget->setDisabled(true);
+      outputs_body_widget->setDisabled(true);
     }
 
     if(plugin->type->num_outputs<2){
@@ -501,14 +501,16 @@ public:
     pipe_label = NULL;
 #endif
 
-    effects_layout->insertWidget(4,_plugin_widget);
+    // Place the controls to the right of the "Controls Visible" column.
+    effects_layout->insertWidget(effects_layout->indexOf(controlsWidget) + 1, _plugin_widget);
     _plugin_widget->setVisible(plugin->show_controls_gui);
     spacer_holder->setVisible(!plugin->show_controls_gui);
     
 
     if(plugin->type==PR_get_plugin_type_by_name(NULL, "Sample Player","Sample Player") || plugin->type==PR_get_plugin_type_by_name(NULL, "Sample Player","Click") || plugin->type==PR_get_plugin_type_by_name(NULL, "FluidSynth","FluidSynth")){
       _sample_requester_widget = new Sample_requester_widget(this, _patch_widget->name_widget, _plugin_widget->sample_name_label, _patch.data());
-      effects_layout->insertWidget(3,_sample_requester_widget);
+      // Place the browser to the right of the "Browser Visible" column.
+      effects_layout->insertWidget(effects_layout->indexOf(browserWidget) + 1, _sample_requester_widget);
       //show_browser->setFixedWidth(browserArrow->width());
 
       /*
@@ -2227,15 +2229,47 @@ public:
         widget_is_visible = show_patch && _sample_requester_widget != NULL;
       else if (widget == _sample_requester_widget)
         widget_is_visible = show_patch && plugin->show_browser_gui;
-      else if (widget == _plugin_widget)
-        widget_is_visible = show_patch && plugin->show_controls_gui;
 
       widget->setVisible(widget_is_visible);
     }
 
+    // The plugin widget is placed to the right of the "Controls Visible"
+    // column, so it is not covered by the loop above.
+    _plugin_widget->setVisible(show_patch && plugin->show_controls_gui);
+
     // Keep an expanding spacer available when the plugin widget is hidden,
     // either because "Controls Visible" is off or because the patch is hidden.
     spacer_holder->setVisible(!plugin->show_controls_gui || !show_patch);
+  }
+
+  // Show or hide the output section body. The narrow header column with the
+  // "Visible" checkbox stays visible so the section can be expanded again.
+  void update_outputs_visibility(void)
+  {
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL)
+      return;
+
+    // Half/Full mode hides the outputs widget itself. Do not bring anything
+    // back here; updateWidgets() is called again when returning to normal mode.
+    if (_size_type != SIZETYPE_NORMAL)
+      return;
+
+    const bool is_visible = plugin->show_outputs_gui;
+    outputs_body_widget->setVisible(is_visible);
+
+    QFontMetrics fm(QApplication::font());
+    const int fontheight = fm.height() + 3;
+    const int max_width = fm.boundingRect("   Dry: 46%. Wet: 54%").width() * 1.3;
+
+    if (is_visible) {
+      outputs_widget->setMinimumWidth(max_width);
+      outputs_widget->setMaximumWidth(max_width);
+    } else {
+      const int collapsed_width = fontheight + gridLayout->horizontalSpacing();
+      outputs_widget->setMinimumWidth(collapsed_width);
+      outputs_widget->setMaximumWidth(collapsed_width);
+    }
   }
 
   void update_section_enabled_indicators(void)
@@ -2327,6 +2361,9 @@ public:
     compressorWidget->setFixedWidth(fontheight);
     equalizerWidget->setFixedWidth(fontheight);
     mixerstripWidget->setFixedWidth(fontheight);
+    arrow3->setFixedWidth(fontheight);
+    show_outputs->setFixedWidth(fontheight);
+    gridLayout->setColumnMinimumWidth(0, fontheight);
 
     _compressor_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
     _equalizer_enabled_indicator->setFixedHeight(std::max(8, fontheight / 2));
@@ -2502,9 +2539,11 @@ public:
     show_equalizer->setChecked(plugin->show_equalizer_gui);
     show_compressor->setChecked(plugin->show_compressor_gui);
     show_mixer_strip->setChecked(plugin->show_mixer_strip_gui);
+    show_outputs->setChecked(plugin->show_outputs_gui);
 
     update_mixer_strip(plugin->show_mixer_strip_gui);
     update_patch_section_visibility();
+    update_outputs_visibility();
 
     switch(plugin->pitch_type){
       case SPT_DISABLED:
@@ -2538,13 +2577,6 @@ public:
       int max_width = fm.boundingRect("   Eq2 F.: 20000.0 Hz").width() * 1.3;
       filters_widget->setMaximumWidth(max_width);
       filters_widget->setMinimumWidth(max_width);
-    }
-    
-    {
-      QFontMetrics fm(QApplication::font());
-      int max_width = fm.boundingRect("   Dry: 46%. Wet: 54%").width() * 1.3;
-      outputs_widget->setMaximumWidth(max_width);
-      outputs_widget->setMinimumWidth(max_width);
     }
     
     _patch_widget->updateWidgets();
@@ -3169,6 +3201,19 @@ public slots:
     int effect_num = type->num_effects + EFFNUM_PATCH_SHOW_GUI;
     PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
     update_patch_section_visibility();
+  }
+
+  void on_show_outputs_toggled(bool val){
+    if (_is_updating > 0)
+      return;
+
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin==NULL) return;
+
+    const SoundPluginType *type = plugin->type;
+    int effect_num = type->num_effects + EFFNUM_OUTPUTS_SHOW_GUI;
+    PLUGIN_set_effect_value(plugin, -1, effect_num, val==true?1.0:0.0, STORE_VALUE, FX_single, EFFECT_FORMAT_SCALED);
+    update_outputs_visibility();
   }
 
   void on_show_controls_toggled(bool val){

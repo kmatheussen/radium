@@ -73,7 +73,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 static void ADD_UNDO_FUNC(FaustDev_CurrPos(struct Patch *patch, const QString &code, int cursor_line, int cursor_index));
 
 
-#include "Qt_faust_plugin_widget.h"
+#include "uQt_faust_plugin_widget.h"
 
 namespace
 {

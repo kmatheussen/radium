@@ -147,7 +147,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_Fonts_proc.h"
 
 #include "Timer.hpp"
-#include "mTimer.hpp"
+#include "mQt_Timer.hpp"
 
 #include "../common/eventreciever_proc.h"
 #include "../common/control_proc.h"
@@ -539,6 +539,17 @@ void __sanitizer_free_hook(const volatile void *ptr){
   g_is_allocating_or_freeing = false;
 #endif  
 }
+
+#if defined(RADIUM_USES_ASAN)
+// BDW-GC cannot scan ASan's fake stack. If ASan moves stack variables there,
+// live objects referenced only from stack locals can be collected while still
+// in use, which later crashes in GC_realloc/GC_freehblk.
+__attribute__((used))
+const char *__asan_default_options(void){
+  return "detect_stack_use_after_return=0";
+}
+#endif
+
 }
 
 
@@ -4646,9 +4657,26 @@ int radium_main(const char *arg){
 	  moveWindowToCentre(main_window, g_startup_rect); // that changes window position
   }
 
+#if defined(FOR_WINDOWS)
+  // Give Explorer a stable taskbar identity and relaunch icon before the
+  // window is shown, so a new Radium version doesn't make it cache a generic
+  // icon for the first session.
+  OS_WINDOWS_set_taskbar_window_properties(main_window);
+#endif
+
   main_window->show();
   main_window->raise();
   main_window->activateWindow();
+
+#if defined(FOR_WINDOWS)
+  // Force a fresh WM_SETICON on the visible window. Qt would normally do this
+  // when the window is created, but Explorer may have created the taskbar
+  // button from an older cached icon by then.
+  main_window->setWindowIcon(QApplication::windowIcon());
+  QTimer::singleShot(0, main_window, [main_window](){
+      main_window->setWindowIcon(QApplication::windowIcon());
+  });
+#endif
 
 #if defined(FOR_MACOSX) && defined(USE_QT6)
   OS_OSX_install_fullscreen_button_redirect((void*)main_window->winId()); // Make the green button run the home-made fullscreen (same as F11) instead of the native fullscreen.
@@ -4660,10 +4688,6 @@ int radium_main(const char *arg){
   updateWidgetRecursively(g_main_window);
 
   schedule_set_editor_focus(100);
-
-  QTimer::singleShot(100, []{
-      MIDI_handle_missing_editor_input_ports();
-    });
 
 #if defined(FOR_WINDWS)
   // Probably makes no difference.
@@ -5516,6 +5540,10 @@ static void radium_atexit_handler(void)
 int main(int argc, char **argv){
   //return 0;
 
+#if defined(FOR_WINDOWS)
+  OS_WINDOWS_init_taskbar_identity();
+#endif
+
 #if defined(RADIUM_USES_ASAN)
 #if defined(RELEASE)
 #  error "error"
@@ -5778,6 +5806,12 @@ int main(int argc, char **argv){
   g_qt_is_running = true;
 
   atexit(radium_atexit_handler);
+
+  // Set the application icon before any top-level window can be created.
+  // Otherwise, a startup dialog (e.g. the GPU backend dialog) can become the
+  // first window of the process and make Explorer cache a generic taskbar
+  // icon for the whole session.
+  qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_dog_logo_256x256_colorized.png").id)));
 
   determine_dpi_and_gfx_scale();
 
@@ -6046,9 +6080,6 @@ int main(int argc, char **argv){
 
 
   
-  //qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_logo_256x256_colorized.png").id)));
-  qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_dog_logo_256x256_colorized.png").id)));
-  
   {
     // Add fonts in the "fonts" directory
     {
@@ -6167,5 +6198,5 @@ int main(int argc, char **argv){
 
 //namespace radium_internal{
 #include "mQt_Main.cpp"
-//#include "mTimer.hpp"
+//#include "mQt_Timer.hpp"
 //}

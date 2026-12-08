@@ -4,6 +4,11 @@
 #include <QSemaphore>
 #include <QOffscreenSurface>
 
+#if 0
+#include <functional>
+#include <utility>
+#endif // 0
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
 #  include <rhi/qrhi.h>
@@ -15,20 +20,56 @@
 #define USE_RENDER_BUFFER 1 // At least one of opengl/directx/metal/vulkan systems required this one, don't remember which.
 
 
+#if 0
+namespace radium
+{
+class RhiThread : public QThread
+{
+public:
+	RhiThread(const QString &name, std::function<void(void)> callback)
+		: _callback(std::move(callback))
+	{
+		setObjectName(name);
+	}
+
+protected:
+	void run() override
+	{
+		_callback();
+	}
+
+private:
+	std::function<void(void)> _callback;
+};
+}
+#endif // 0
+
 static inline QThread *qthread2(const QString &name, std::function<void(void)> callback)
 {
+#if 0
+	// Don't use QThread::create() here. It is implemented using
+	// std::async(std::launch::deferred, ...) and std::future, and completing
+	// that deferred future on the new thread crashes inside pthread_once with
+	// the current MinGW/GCC runtime. A plain QThread subclass runs the callback
+	// directly and avoids the std::future path entirely.
+	QThread *thread = new radium::RhiThread(name, std::move(callback));
+#else
+	// Actually, we want to use this one instead. Although it crashes on windows using gcc15,
+	// we actually want that to happen, because we want to know as early as possible if we
+	// have an unstable system.
 	QThread *thread = QThread::create(callback);
+	thread->setObjectName(name);
+#endif
 	
 	if (QThread::currentThread() != qApp->thread())
 	{
 		R_ASSERT(thread->thread() == QThread::currentThread()); // If not, 'QObject::moveToThread' doesn't work.
 
 		R_ASSERT(qApp->thread() != NULL);
-		
+
 		thread->moveToThread(qApp->thread());
 	}
 
-	thread->setObjectName(name);
 	thread->start();
 
 	return thread;

@@ -402,13 +402,11 @@ void setCurrentTrack(int tracknum, int subtrack, int windownum, bool switch_inst
       int current_subtrack = getCurrentSubtrack(windownum);
       int num_tracks = getNumTracks(wblock->l.num);
       if (tracknum >= num_tracks)
-	  {
-		  // Ideally we would call handleError here, but we haven't tracked down an underlying
-		  // error yet, and we don't want to show that error to the user in release mode.
-		  R_ASSERT_NON_RELEASE(false);
-		  
-		  //handleError("setCurrentTrack: Illegal track #%d in current block", tracknum);
-		  return;
+      {
+        // The track-selection keybindings and menu entries are always active,
+        // also when the current block has fewer tracks. Ignore the request
+        // instead of reporting an assertion.
+        return;
       }
       int num_subtracks = getNumSubtracks(tracknum, wblock->l.num, windownum);
       if (current_subtrack >= num_subtracks)

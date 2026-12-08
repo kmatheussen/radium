@@ -37,7 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "Qt_plugin_widget_callbacks_proc.h"
 
-#include "Qt_plugin_widget.h"
+#include "uQt_plugin_widget.h"
 
 #include "mQt_auto_suspend_menu_callbacks.h"
 

@@ -18,6 +18,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 class QWidget;
 
+#if defined(FOR_WINDOWS)
+void OS_WINDOWS_init_taskbar_identity(void);
+void OS_WINDOWS_set_taskbar_window_properties(QWidget *window);
+#endif
+
 #ifdef QFONT_H
 
 extern QFont g_initial_editor_font;
