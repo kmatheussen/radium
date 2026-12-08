@@ -3050,7 +3050,8 @@ static void set_effect_value(struct SoundPlugin *plugin, int time, int effect_nu
       break;
       
     default:
-      RError("S1. Unknown effect number %d\n",effect_num);
+      printf("Sampler: unknown effect number %d (set_effect_value/scaled)\n",effect_num);
+	  GETCHAR_NONRELEASE();
     }
   }else{
     switch(effect_num){
@@ -3150,7 +3151,8 @@ static void set_effect_value(struct SoundPlugin *plugin, int time, int effect_nu
       break;
       
     default:
-      RError("S2. Unknown effect number %d\n",effect_num);
+      printf("Sampler: unknown effect number %d (set_effect_value/native)\n",effect_num);
+	  GETCHAR_NONRELEASE();
     }
   }
 }
@@ -3323,7 +3325,8 @@ static float get_effect_value(struct SoundPlugin *plugin, int effect_num, enum V
       return gran_get_strict_no_jitter(data) >= 0.5 ? 1.0 : 0.0;
       
     default:
-      RError("S3. Unknown effect number %d\n",effect_num);
+      printf("Sampler: unknown effect number %d (get_effect_value/scaled)\n",effect_num);
+	  GETCHAR_NONRELEASE();
       return 0.5f;
     }
   }else{
@@ -3397,7 +3400,8 @@ static float get_effect_value(struct SoundPlugin *plugin, int effect_num, enum V
       return gran_get_strict_no_jitter(data) >= 0.5 ? 1.0 : 0.0;
       
     default:
-      RError("S4. Unknown effect number %d\n",effect_num);
+      printf("Sampler: unknown effect number %d (get_effect_value/native)\n",effect_num);
+	  GETCHAR_NONRELEASE();
       return 0.5f;
     }
   }
@@ -3550,13 +3554,56 @@ static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *
   case EFF_GRAN_jitter:
     snprintf(buffer, buffersize-1, "%.2f%%", 100.0*gran_get_jitter(data));
     break;
+
+  // Plain on/off switches. They had no case at all, so any code that reads a
+  // display text for every visible effect (the LLM effect tuner does) hit the
+  // default below for each of them.
+  case EFF_REVERSE:
+    snprintf(buffer, buffersize-1, "%s", data->p.reverse ? "On" : "Off");
+    break;
+
+  case EFF_PINGPONG:
+    snprintf(buffer, buffersize-1, "%s", data->p.pingpong ? "On" : "Off");
+    break;
+
+  case EFF_AHDSR_ONOFF:
+    snprintf(buffer, buffersize-1, "%s", data->p.ahdsr_onoff ? "On" : "Off");
+    break;
+
+  case EFF_LOOP_ONOFF:
+    snprintf(buffer, buffersize-1, "%s", ATOMIC_GET_RELAXED(data->p.loop_onoff) ? "On" : "Off");
+    break;
+
+  case EFF_LOOP_OVERRIDE_DEFAULT:
+    snprintf(buffer, buffersize-1, "%s", data->p.loop_override_default ? "On" : "Off");
+    break;
+
+  case EFF_GRAN_onoff:
+    snprintf(buffer, buffersize-1, "%s", get_granulation_enabled(data) ? "On" : "Off");
+    break;
+
+  // Also a switch, and also previously missing.
+  case EFF_GRAN_strict_no_jitter:
+    // >= 0.5, like the other on/off cases in this file: comparing a float
+    // with != 0 breaks Radium's -Werror=float-equal build.
+    snprintf(buffer, buffersize-1, "%s", gran_get_strict_no_jitter(data) >= 0.5 ? "On" : "Off");
+    break;
     
   case EFF_GRAN_volume:
     set_db_display(buffer, buffersize, gran_get_volume(data));
     break;
     
   default:
-    RError("S5. Unknown effect number %d\n",effect_num);
+    // Unreachable: every EFF_* has a case above (checked when adding a new
+    // one). A missing display text is cosmetic, so this must not raise an
+    // assertion or go through the crash reporter - code that iterates every
+    // visible effect (the LLM effect tuner does) would trigger it once per
+    // control per prompt, and the crash reporter spawns a process for each.
+    snprintf(buffer, buffersize-1, "?");
+#if !defined(RELEASE)
+    printf("S5. Unknown effect number %d (no display text for it in Sampler_plugin.cpp)\n",effect_num);
+	  GETCHAR_NONRELEASE();
+#endif
   }
 }
              
@@ -4498,7 +4545,8 @@ static const char *get_effect_name(const struct SoundPlugin *plugin, int effect_
   case EFF_GRAN_volume:
     return "Gran. Volume";
   default:
-    RError("S6. Unknown effect number %d\n",effect_num);
+    printf("Sampler: unknown effect number %d (get_effect_name)\n",effect_num);
+	  GETCHAR_NONRELEASE();
     return NULL;
   }
 }

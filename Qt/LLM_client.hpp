@@ -24,7 +24,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QSet>
 #include <QUuid>
 #include <QUrl>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QTimer>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
@@ -39,6 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QMutex>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -48,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "../common/settings_proc.h"
 #include "../common/OS_settings_proc.h"
+#include "LLM_settings_store.hpp"
 
 
 namespace radium
@@ -69,17 +73,8 @@ struct LLMConfig
 	int reasoning_cutoff_low;  // same for low-effort requests
 };
 
-// Defaults for the reasoning-loop cutoffs (configurable in the LLM settings
-// dialog). A request that streams more reasoning than this without producing
-// any code is aborted and retried at the next lower thinking effort.
-static constexpr int LLM_DEFAULT_REASONING_CUTOFF_HIGH = 20000;
-static constexpr int LLM_DEFAULT_REASONING_CUTOFF_LOW  = 12000;
-static constexpr int LLM_MIN_REASONING_CUTOFF = 1000;
-
-static inline QString default_base_url(void)
-{
-	return "https://api.deepseek.com/chat/completions";
-}
+// Defaults for the reasoning-loop cutoffs, default URLs and connection/task
+// storage live in LLM_settings_store.hpp.
 
 // The hosted try-out relay (mode "free"): Radium's server holds the DeepSeek
 // API key, so no API key is needed and no Authorization header is sent.
@@ -88,9 +83,13 @@ static inline QString free_base_url(void)
 	return "https://radium.dog/api/v1/faustdev2-llm";
 }
 
-static inline QString default_model(void)
+// The hosted try-out relay for the instrument effect-tuning prompt. Same
+// trust model as the Faust Dev 2 relay: no API key, anonymous access, and
+// the server only accepts effect-tuning requests and only returns a valid
+// effect-tuning JSON object.
+static inline QString free_fx_base_url(void)
 {
-	return "deepseek-v4-flash";
+	return "https://radium.dog/api/v1/fx-tune-llm";
 }
 
 // True when the request goes to DeepSeek directly. The "thinking" and
@@ -103,6 +102,16 @@ static inline bool is_deepseek(const LLMConfig &config)
 	return config.base_url.contains("deepseek", Qt::CaseInsensitive);
 }
 
+// True when the request goes to an Ollama server. Ollama's
+// OpenAI-compatible endpoint supports response_format (JSON mode), unlike
+// the DeepSeek-only "thinking" fields above.
+static inline bool is_ollama(const LLMConfig &config)
+{
+	const QUrl url(config.base_url);
+	return url.port() == 11434
+	    || url.host().contains("ollama", Qt::CaseInsensitive);
+}
+
 // True when the model is an OpenAI reasoning model (gpt-5 / o-series).
 // These models reject "max_tokens" (they require "max_completion_tokens")
 // and take a "reasoning" parameter instead of DeepSeek's "thinking" fields.
@@ -113,6 +122,18 @@ static inline bool is_openai_reasoning_model(const LLMConfig &config)
 	    || model.startsWith("o1", Qt::CaseInsensitive)
 	    || model.startsWith("o3", Qt::CaseInsensitive)
 	    || model.startsWith("o4", Qt::CaseInsensitive);
+}
+
+// The lowest reasoning effort an OpenAI reasoning model accepts for Radium's
+// "off" setting. The gpt-5 family rejects "none" ("Unsupported value:
+// 'reasoning_effort' does not support 'none' with this model") and uses
+// "minimal" as its lowest value; the o-series has no "minimal" either, so
+// "low" is the lowest value it accepts.
+static inline QString openai_minimum_effort(const QString &model)
+{
+	return model.startsWith("gpt-5", Qt::CaseInsensitive)
+	  ? QStringLiteral("minimal")
+	  : QStringLiteral("low");
 }
 
 // Few-shot examples of correct Faust Dev 2 programs, verified to compile.
@@ -857,73 +878,93 @@ static const char *faust_module_reference =
   "    si.smooth(c, signal).\n"
   "  - Keep signal levels near [-1, 1]; scale with the 'gain' control.\n";
 
+static inline QString ensure_llm_client_id(void)
+{
+	QString client_id = SETTINGS_read_qstring("llm_client_id", "");
+	if (client_id.isEmpty())
+	{
+		// Per-install random ID: lets the hosted relay track one installation
+		// across network address changes (sent as the X-Radium-Id header).
+		client_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		SETTINGS_write_string("llm_client_id", client_id);
+	}
+	return client_id;
+}
+
 // Same as get_config(), but without the Free-mode forcing: used by the LLM
-// settings dialog so it can show and restore the actual saved base URL /
-// model / API key. (get_config() replaces them with the hosted relay values
-// when mode is "free", which would make the dialog restore the forced values
-// instead of the user's own.)
+// settings dialog so it can show and restore the saved Default connection
+// even while Free is selected. (get_config() replaces them with the hosted
+// relay values when mode is "free".)
 static inline LLMConfig get_dialog_config(void)
 {
+	ensure_settings_migrated();
+
+	const LLMResolvedSettings settings = read_default_settings();
+	const QVector<LLMConnection> connections = read_connections();
+	const LLMConnection *connection = find_connection_by_id(connections, settings.connection_id);
+
 	LLMConfig config;
-	config.base_url = SETTINGS_read_qstring("llm_base_url", default_base_url());
-	config.model = SETTINGS_read_qstring("llm_model", default_model());
-	config.api_key = SETTINGS_read_qstring("llm_api_key", "");
-	QString reasoning_effort = SETTINGS_read_qstring("llm_reasoning_effort", "");
-	if (reasoning_effort.isEmpty())
-	{
-		// First run after the upgrade: keep the old "llm_thinking" behavior if
-		// it was explicitly enabled, otherwise default to "low" (a good
-		// balance between quality and speed; "high" burns a lot of reasoning
-		// tokens before any code arrives).
-		reasoning_effort = (SETTINGS_has_key("llm_thinking") && SETTINGS_read_bool("llm_thinking", true))
-		                   ? "high"
-		                   : "low";
-	}
-	config.reasoning_effort = reasoning_effort;
-	// 5, not 3: complex programs (feedback loops, pitch shifters, multi-stage
-	// effects) often need one more fix round after the model has fixed the
-	// first error but introduced a second one. The same-error detector and
-	// the "returned unchanged" check still cut the loop short, so the extra
-	// budget is only spent when the program actually changes each round.
-	config.max_fixes = (int)SETTINGS_read_int("llm_max_fixes", 5);
-	config.reasoning_cutoff_high = std::max(LLM_MIN_REASONING_CUTOFF,
-	                                        (int)SETTINGS_read_int("llm_reasoning_cutoff_high", LLM_DEFAULT_REASONING_CUTOFF_HIGH));
-	config.reasoning_cutoff_low = std::max(LLM_MIN_REASONING_CUTOFF,
-	                                       (int)SETTINGS_read_int("llm_reasoning_cutoff_low", LLM_DEFAULT_REASONING_CUTOFF_LOW));
-	QString library_context = SETTINGS_read_qstring("llm_library_context", "");
-	if (library_context != "off" && library_context != "compact" && library_context != "full")
-	{
-		// First run after the upgrade: honor the old bool if it was set
-		// explicitly, otherwise default to "compact" (smallest useful table).
-		library_context = SETTINGS_has_key("llm_library_context")
-		                  ? (SETTINGS_read_bool("llm_library_context", true) ? "full" : "off")
-		                  : "compact";
-	}
-	config.library_context = library_context;
-	config.mode = SETTINGS_read_qstring("llm_mode", "free");
-	// Per-install random ID: lets the hosted relay track one installation
-	// across network address changes (sent as the X-Radium-Id header).
-	config.client_id = SETTINGS_read_qstring("llm_client_id", "");
-	if (config.client_id.isEmpty())
-	{
-		config.client_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-		SETTINGS_write_string("llm_client_id", config.client_id);
-	}
+	config.base_url = connection != NULL ? connection->base_url : default_base_url();
+	config.model = settings.model;
+	config.api_key = connection != NULL ? connection->api_key : "";
+	config.reasoning_effort = settings.reasoning_effort;
+	config.max_fixes = settings.max_fixes;
+	config.library_context = settings.library_context;
+	config.mode = settings.mode;
+	config.reasoning_cutoff_high = settings.reasoning_cutoff_high;
+	config.reasoning_cutoff_low = settings.reasoning_cutoff_low;
+	config.client_id = ensure_llm_client_id();
 	return config;
 }
 
-static inline LLMConfig get_config(void)
+// Resolves one LLM task. A task inherits Default unless it has its own
+// override; the Faust compile-fix/library settings are always Faust-only,
+// and Free mode uses the task's own hosted relay.
+static inline LLMConfig get_config(LLMTask task = LLMTask::FaustDev2)
 {
-	LLMConfig config = get_dialog_config();
-	if (config.mode == "free")
+	ensure_settings_migrated();
+
+	LLMResolvedSettings settings = read_resolved_settings(task);
+	const QVector<LLMConnection> connections = read_connections();
+	const LLMConnection *connection = find_connection_by_id(connections, settings.connection_id);
+
+	LLMConfig config;
+	config.base_url = default_base_url();
+	config.model = settings.model;
+	config.api_key = "";
+	config.reasoning_effort = settings.reasoning_effort;
+	config.max_fixes = settings.max_fixes;
+	config.library_context = settings.library_context;
+	config.mode = settings.mode;
+	config.reasoning_cutoff_high = settings.reasoning_cutoff_high;
+	config.reasoning_cutoff_low = settings.reasoning_cutoff_low;
+	config.client_id = ensure_llm_client_id();
+
+	if (config.mode == "custom" && connection != NULL)
 	{
+		config.base_url = connection->base_url;
+		config.api_key = connection->api_key;
+	}
+	else
+	{
+		if (config.mode == "custom")
+			printf("LLM: Warning: the selected connection no longer exists. Falling back to the free relay.\n");
+
 		// The hosted relay holds the API key and only accepts the flash
 		// model, so ignore any custom base URL, model, and key.
-		config.base_url = free_base_url();
+		config.mode = "free";
+		config.base_url = task == LLMTask::FxTune ? free_fx_base_url() : free_base_url();
 		config.model = default_model();
 		config.api_key = "";
 	}
+
 	return config;
+}
+
+// The instrument effect-tuning session has its own task scope and free relay.
+static inline LLMConfig get_fx_config(void)
+{
+	return get_config(LLMTask::FxTune);
 }
 
 // The model is asked to output only code, but some models wrap the
@@ -1622,6 +1663,19 @@ struct LLMStreamAccumulator
 	QString content;
 	QString reasoning_content;
 	QString finish_reason;
+	// An error object sent *inside* the stream ("data: {"error":{...}}").
+	// Kept, not just used to stop: it is the only explanation a provider gives
+	// when it answers HTTP 200 and then fails mid-stream.
+	QString stream_error;
+	// Number of "data:" lines that were not "[DONE]" and could not be parsed as
+	// JSON. A non-zero value on an otherwise empty response points at a
+	// non-SSE or truncated reply rather than at an empty completion.
+	int unparsed_lines = 0;
+	// Bytes received from the server (including SSE framing). An empty HTTP
+	// 200 with raw_bytes == 0 means the stream closed without sending
+	// anything; a non-zero value with no content points at a filtered or
+	// unparseable body. Logged, so these failures can be told apart.
+	qint64 raw_bytes = 0;
 	qint64 prompt_tokens = 0;
 	qint64 cache_hit_tokens = 0;
 	qint64 cache_miss_tokens = 0;
@@ -1686,12 +1740,27 @@ static inline void sse_parse_line(LLMStreamAccumulator *acc,
 	QJsonParseError parse_error;
 	QJsonDocument doc = QJsonDocument::fromJson(data, &parse_error);
 	if (doc.isNull() || parse_error.error != QJsonParseError::NoError)
-	  return;
+	{
+		acc->unparsed_lines++;
+		return;
+	}
 
 	QJsonObject obj = doc.object();
 	QJsonValue error_val = obj.value("error");
 	if (error_val.isObject())
 	{
+		// Keep the message: "data: {"error":{"message":"..."}}" is how a
+		// provider explains a failure that still came over HTTP 200.
+		const QString message = error_val.toObject().value(QStringLiteral("message")).toString();
+		acc->stream_error = message.isEmpty() ? QString::fromUtf8(data) : message;
+		printf("LLM: Stream error: -%s-\n", acc->stream_error.toUtf8().constData());
+		acc->done = true;
+		return;
+	}
+	if (error_val.isString())
+	{
+		acc->stream_error = error_val.toString();
+		printf("LLM: Stream error: -%s-\n", acc->stream_error.toUtf8().constData());
 		acc->done = true;
 		return;
 	}
@@ -3720,6 +3789,103 @@ static inline void llm_start_price_fetch(void)
 	});
 }
 
+// Derives the OpenAI-compatible /models endpoint from a chat-completions URL.
+// Works for DeepSeek/OpenAI/OpenRouter/Groq as well as local Ollama and
+// LM Studio servers.
+static inline QString llm_models_url(const QString &base_url)
+{
+	QString url = base_url.trimmed();
+	while (url.endsWith('/'))
+	  url.chop(1);
+
+	const QString chat_suffix = QStringLiteral("/chat/completions");
+	if (url.endsWith(chat_suffix))
+	  return url.left(url.size() - chat_suffix.size()) + QStringLiteral("/models");
+
+	const QString completions_suffix = QStringLiteral("/completions");
+	if (url.endsWith(completions_suffix))
+	  return url.left(url.size() - completions_suffix.size()) + QStringLiteral("/models");
+
+	if (url.isEmpty())
+	  return QString();
+
+	return url + QStringLiteral("/models");
+}
+
+// Async. Queries the provider's available models. The callback runs on the
+// GUI thread and gets an empty list when the request fails, so the caller can
+// keep showing the recent-model list. No error is shown: a missing key or an
+// unreachable server is not fatal here.
+static inline void fetch_available_models(const QString &base_url,
+                                          const QString &api_key,
+                                          std::function<void(QStringList models)> callback)
+{
+	const QString models_url = llm_models_url(base_url);
+	if (models_url.isEmpty())
+	{
+		callback(QStringList());
+		return;
+	}
+
+	QNetworkAccessManager *nam = new QNetworkAccessManager;
+	QNetworkRequest request((QUrl(models_url)));
+	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+	if (!api_key.isEmpty())
+	  request.setRawHeader("Authorization", QString("Bearer " + api_key).toUtf8());
+	request.setTransferTimeout(15 * 1000);
+
+	QNetworkReply *reply = nam->get(request);
+	QObject::connect(reply, &QNetworkReply::finished, [reply, nam, models_url, callback]()
+	{
+		const QByteArray response_data = reply->readAll();
+		const QNetworkReply::NetworkError network_error = reply->error();
+		const QString error_string = network_error == QNetworkReply::NoError ? QString() : reply->errorString();
+		reply->deleteLater();
+		nam->deleteLater();
+
+		QStringList models;
+		if (!error_string.isEmpty())
+		{
+			printf("LLM: Could not fetch the model list from -%s-: -%s-\n",
+			       models_url.toUtf8().constData(), error_string.toUtf8().constData());
+			callback(models);
+			return;
+		}
+
+		QJsonParseError parse_error;
+		const QJsonDocument doc = QJsonDocument::fromJson(response_data, &parse_error);
+		if (!doc.isObject())
+		{
+			callback(models);
+			return;
+		}
+
+		const QJsonObject root = doc.object();
+		QJsonArray array = root.value(QStringLiteral("data")).toArray();
+		if (array.isEmpty())
+		  array = root.value(QStringLiteral("models")).toArray();
+
+		for (const QJsonValue &value : array)
+		{
+			const QJsonObject object = value.toObject();
+			QString name = object.value(QStringLiteral("id")).toString();
+			if (name.isEmpty())
+			  name = object.value(QStringLiteral("name")).toString();
+			if (name.isEmpty())
+			  name = object.value(QStringLiteral("model")).toString();
+			if (!name.isEmpty() && !models.contains(name))
+			  models.push_back(name);
+		}
+
+		std::sort(models.begin(), models.end(), [](const QString &a, const QString &b)
+		{
+			return a.compare(b, Qt::CaseInsensitive) < 0;
+		});
+
+		callback(models);
+	});
+}
+
 // One instance shared across all translation units (external-linkage inline
 // function; a `static inline` would give each TU its own copy) and therefore
 // across all Faust Dev 2 instrument instances: the money spent in any
@@ -3959,6 +4125,43 @@ static inline void llm_log_append(const QString &text)
 	}
 }
 
+// A short fingerprint of the complete request body. Two attempts with the
+// same fingerprint sent the identical request (that is how a retry of a
+// failed prompt is recognised), but consecutive turns virtually never have
+// the same one, because the body contains the newest user message: use
+// llm_prompt_fingerprint to see whether the cacheable prefix stayed the same.
+static inline QString llm_body_fingerprint(const QByteArray &body)
+{
+	return QString::fromUtf8(QCryptographicHash::hash(body, QCryptographicHash::Sha1).toHex().left(12));
+}
+
+// A short fingerprint of the part of the request that is shared by every turn
+// with an unchanged system prompt. It is what the provider's prompt cache is
+// keyed on, so comparing it between log entries shows whether a prompt edit
+// invalidated the prefix (and explains a sudden cache-hit drop). Empty when the
+// body has no system message.
+static inline QString llm_prompt_fingerprint(const QByteArray &body)
+{
+	QJsonParseError parse_error;
+	const QJsonDocument body_doc = QJsonDocument::fromJson(body, &parse_error);
+	if (body_doc.isNull())
+		return QString();
+
+	const QJsonArray messages = body_doc.object().value(QStringLiteral("messages")).toArray();
+	if (messages.isEmpty())
+		return QString();
+
+	const QJsonObject first = messages.at(0).toObject();
+	if (first.value(QStringLiteral("role")).toString() != QStringLiteral("system"))
+		return QString();
+
+	const QByteArray system_prompt = first.value(QStringLiteral("content")).toString().toUtf8();
+	if (system_prompt.isEmpty())
+		return QString();
+
+	return QString::fromUtf8(QCryptographicHash::hash(system_prompt, QCryptographicHash::Sha1).toHex().left(12));
+}
+
 static inline void llm_log_start(const LLMConfig &config,
                                  const QByteArray &body,
                                  double temperature,
@@ -3970,20 +4173,46 @@ static inline void llm_log_start(const LLMConfig &config,
 	entry += "model: " + config.model + "\n";
 	entry += "temperature: " + QString::number(temperature) + "\n";
 	entry += "thinking: " + (thinking_enabled ? QString("enabled (effort %1)").arg(effort) : QString("disabled")) + "\n";
-	entry += "max_tokens: 8192\n";
-	entry += "----- request body -----\n";
+	entry += "request bytes: " + QString::number(body.size()) + "\n";
+	const QString prompt_fingerprint = llm_prompt_fingerprint(body);
+	if (!prompt_fingerprint.isEmpty())
+		entry += "prompt sha1: " + prompt_fingerprint + "\n";
+	entry += "body sha1: " + llm_body_fingerprint(body) + "\n";
 	QJsonParseError parse_error;
 	QJsonDocument body_doc = QJsonDocument::fromJson(body, &parse_error);
 	if (!body_doc.isNull())
-	  entry += QString::fromUtf8(body_doc.toJson(QJsonDocument::Indented));
+	{
+		// Report what was actually sent (the body can be rewritten by the
+		// llm.conf parameter rules), not a hardcoded default.
+		const QJsonObject body_object = body_doc.object();
+		const QJsonValue max_tokens = body_object.contains("max_completion_tokens")
+		                              ? body_object.value("max_completion_tokens")
+		                              : body_object.value("max_tokens");
+		const QString max_tokens_text = max_tokens.isDouble()
+		                                ? QString::number((qint64)max_tokens.toDouble())
+		                                : QString("(not set)");
+		entry += "max_tokens: " + max_tokens_text + "\n";
+		if (body_object.contains("response_format"))
+		  entry += "response_format: " + QString::fromUtf8(QJsonDocument(body_object.value("response_format").toObject()).toJson(QJsonDocument::Compact)) + "\n";
+		entry += "----- request body -----\n";
+		entry += QString::fromUtf8(body_doc.toJson(QJsonDocument::Indented));
+	}
 	else
-	  entry += QString::fromUtf8(body);
+	{
+		entry += "----- request body -----\n";
+		entry += QString::fromUtf8(body);
+	}
 	entry += "\n";
 	llm_log_append(entry);
 }
 
+
+// 'elapsed_ms' is the wall-clock time of the request, so the log also shows
+// whether a request was slow (a retry, a stalled stream) and not just what it
+// cost. Pass -1 when the duration is unknown.
 static inline void llm_log_finish(const LLMStreamAccumulator *acc,
-                                  const QString &result)
+                                  const QString &result,
+                                  qint64 elapsed_ms = -1)
 {
 	QString entry = "----- reasoning -----\n";
 	entry += acc->reasoning_content;
@@ -3991,8 +4220,52 @@ static inline void llm_log_finish(const LLMStreamAccumulator *acc,
 	entry += acc->content;
 	entry += "\n----- result -----\n";
 	entry += result;
+	if (elapsed_ms >= 0)
+	  entry += QString("\nelapsed: %1 ms").arg(elapsed_ms);
 	entry += "\n========================================\n\n";
 	llm_log_append(entry);
+}
+
+// One machine-readable line per request (a compact JSON object), so the log
+// can be analyzed with jq/grep instead of reading the pretty-printed request
+// bodies: prompt/cache/completion tokens, cost, elapsed time and outcome.
+static inline void llm_log_summary(const QString &model,
+                                   const QString &http_status,
+                                   const QString &finish_reason,
+                                   const QString &status,
+                                   qint64 prompt_tokens,
+                                   qint64 cache_hit_tokens,
+                                   qint64 cache_miss_tokens,
+                                   qint64 completion_tokens,
+                                   double cost,
+                                   double session_cost,
+                                   qint64 elapsed_ms,
+                                   bool truncated,
+                                   const QString &error = QString(),
+                                   const QString &request_fingerprint = QString())
+{
+	QJsonObject summary;
+	summary["ts"] = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+	summary["model"] = model;
+	summary["http"] = http_status;
+	summary["status"] = status;
+	summary["finish_reason"] = finish_reason;
+	summary["prompt_tokens"] = (double)prompt_tokens;
+	summary["cache_hit_tokens"] = (double)cache_hit_tokens;
+	summary["cache_miss_tokens"] = (double)cache_miss_tokens;
+	summary["completion_tokens"] = (double)completion_tokens;
+	// Rounded: the raw sum of floating point products prints as
+	// 0.00044042399999999997.
+	summary["cost"] = std::round(cost * 1e8) / 1e8;
+	summary["session_cost"] = std::round(session_cost * 1e8) / 1e8;
+	summary["elapsed_ms"] = (double)elapsed_ms;
+	if (!request_fingerprint.isEmpty())
+	  summary["body_sha1"] = request_fingerprint;
+	summary["truncated"] = truncated;
+	if (!error.isEmpty())
+	  summary["error"] = error;
+
+	llm_log_append("----- summary -----\n" + QString::fromUtf8(QJsonDocument(summary).toJson(QJsonDocument::Compact)) + "\n");
 }
 
 // Host-side event notes (decisions made outside the HTTP request/response
@@ -4050,11 +4323,22 @@ static inline void send_request_once(const LLMConfig &config,
                                      const QString &effort_override = QString(),
                                      const QString &compile_error = QString(),
                                      bool is_effect = false,
-                                     bool effect_is_mono = false)
+                                     bool effect_is_mono = false,
+                                     const QString &system_prompt_override = QString(),
+                                     bool raw_text_response = false,
+                                     bool json_mode = false,
+                                     bool retried_identical_request = false)
 {
 	llm_start_price_fetch();
 
-	QString system_prompt =
+	QString system_prompt;
+
+	if (!system_prompt_override.isEmpty())
+	  // Generic chat mode: the caller supplies the complete system prompt
+	  // (no Faust rules, examples or library context are added).
+	  system_prompt = system_prompt_override;
+	else
+	  system_prompt =
 	  QString("You are an expert Faust DSP programmer writing code for Radium's 'Faust Dev 2' instrument. ")
 		+ "Faust is a purely functional signal-processing language. Rules:\n"
 		+ "1) The program must import stdfaust.lib.\n"
@@ -4091,7 +4375,7 @@ static inline void send_request_once(const LLMConfig &config,
 	// into the user message instead: a cache hit requires the persisted
 	// prefix unit to match exactly, so variable content inside the system
 	// message breaks the cache for everything after it.
-	if (config.library_context != "off")
+	if (system_prompt_override.isEmpty() && config.library_context != "off")
 	{
 		const FaustLibraryIndex &index = get_library_index();
 		const QString &symbol_table = (config.library_context == "full")
@@ -4105,11 +4389,12 @@ static inline void send_request_once(const LLMConfig &config,
 	// Placed at the very end of the system message so it is the most recent
 	// instruction the model sees before the user message: long chain-of-
 	// thought deliberation is a known failure mode and is counterproductive.
-	system_prompt +=
-	  "\nFINAL INSTRUCTION: Keep your reasoning very brief - a short design "
-	  "sketch of a few lines, then write the code immediately. Long "
-	  "deliberation and exploring multiple alternative designs are "
-	  "counterproductive.";
+	if (system_prompt_override.isEmpty())
+	  system_prompt +=
+	    "\nFINAL INSTRUCTION: Keep your reasoning very brief - a short design "
+	    "sketch of a few lines, then write the code immediately. Long "
+	    "deliberation and exploring multiple alternative designs are "
+	    "counterproductive.";
 
 	QJsonObject system_msg;
 	// OpenAI's o-series and newer models prefer "developer" messages over
@@ -4119,7 +4404,11 @@ static inline void send_request_once(const LLMConfig &config,
 
 	QJsonObject user_msg;
 	user_msg["role"] = "user";
-	user_msg["content"] = build_full_user_content(current_code, prompt, config.library_context, skip_examples, compile_error, is_effect, effect_is_mono);
+	// In generic chat mode the caller supplies the complete user message as
+	// well (no Faust code/examples/compile-error sections are added).
+	user_msg["content"] = system_prompt_override.isEmpty()
+	  ? build_full_user_content(current_code, prompt, config.library_context, skip_examples, compile_error, is_effect, effect_is_mono)
+	  : prompt;
 
 	QJsonArray messages;
 	messages.append(system_msg);
@@ -4176,12 +4465,22 @@ static inline void send_request_once(const LLMConfig &config,
 	}
 	else if (is_openai_reasoning_model(config))
 	{
-		// gpt-5.6 supports none/low/medium/high/xhigh/max reasoning effort.
+		// "off" is mapped to the lowest effort the model supports. Do not
+		// send "none" for the gpt-5 family: several gpt-5 models reject it
+		// and only accept minimal/low/medium/high.
 		body["reasoning_effort"] =
 			effective_effort == "high" ? QStringLiteral("high")
 			: effective_effort == "low" ? QStringLiteral("low")
-			: QStringLiteral("none");
+			: openai_minimum_effort(config.model);
 	}
+
+	// Callers that parse the reply as JSON (the effect tuner) ask for a JSON
+	// object up front, so a chatty model cannot wrap the object in prose.
+	// Only sent to providers known to accept it (DeepSeek, OpenAI reasoning
+	// models, and Ollama); the llm.conf parameter rules below can add or
+	// remove it for any other provider.
+	if (json_mode && (is_deepseek(config) || is_openai_reasoning_model(config) || is_ollama(config)))
+	  body["response_format"] = QJsonObject{{QStringLiteral("type"), QStringLiteral("json_object")}};
 
 	// Apply the user's llm.conf parameter rules (removals and additions,
 	// in file order).
@@ -4197,6 +4496,7 @@ static inline void send_request_once(const LLMConfig &config,
 	request.setTransferTimeout(300 * 1000);
 
 	QByteArray data = QJsonDocument(body).toJson(QJsonDocument::Compact);
+	const QString request_fingerprint = llm_body_fingerprint(data);
 
 	llm_log_start(config, data, temperature, thinking_enabled, effective_effort);
 
@@ -4213,6 +4513,22 @@ static inline void send_request_once(const LLMConfig &config,
 
 	QNetworkReply *reply = nam->post(request, data);
 	LLMStreamAccumulator *acc = new LLMStreamAccumulator;
+
+	// The cancel flag is an atomic, so poll it and abort the reply. Without
+	// this, cancel only takes effect when the server next sends data or the
+	// request finishes, which makes the Cancel button appear dead during a
+	// slow request.
+	QTimer *cancel_timer = new QTimer(reply);
+	cancel_timer->setInterval(50);
+	QObject::connect(cancel_timer, &QTimer::timeout, [reply, cancel, cancel_timer]()
+	{
+		if (cancel && *cancel)
+		{
+			cancel_timer->stop();
+			reply->abort();
+		}
+	});
+	cancel_timer->start();
 
 	// Error responses (e.g. a 429 quota from the relay) must not be fed to
 	// the SSE parser: buffer them here so the finished handler can extract
@@ -4237,10 +4553,12 @@ static inline void send_request_once(const LLMConfig &config,
 		if (cancel && *cancel)
 		  return;
 		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		const QByteArray chunk = reply->readAll();
+		acc->raw_bytes += chunk.size();
 		if (status >= 400)
-		  error_buffer->append(reply->readAll());
+		  error_buffer->append(chunk);
 		else
-		  sse_feed(acc, reply->readAll());
+		  sse_feed(acc, chunk);
 		if (progress_callback)
 		  progress_callback(acc->reasoning_content.size(), acc->content.size());
 
@@ -4258,7 +4576,12 @@ static inline void send_request_once(const LLMConfig &config,
 		}
 	});
 
-	QObject::connect(reply, &QNetworkReply::finished, [reply, nam, acc, callback, config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, effective_effort, thinking_enabled, reasoning_loop, skip_examples, error_buffer, compile_error, is_effect]()
+	// The fingerprint of the request that this attempt retries (empty when
+	// this attempt is not a retry). It lets the finished handler notice that
+	// the identical request failed twice in a row.
+	const QString retried_fingerprint = retried_identical_request ? request_fingerprint : QString();
+
+	QObject::connect(reply, &QNetworkReply::finished, [reply, nam, acc, callback, config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, effective_effort, thinking_enabled, reasoning_loop, skip_examples, error_buffer, compile_error, is_effect, effect_is_mono, system_prompt_override, raw_text_response, json_mode, retried_identical_request, retried_fingerprint, request_timer, request_fingerprint]()
 	{
 		QString http_status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toString();
 
@@ -4267,7 +4590,7 @@ static inline void send_request_once(const LLMConfig &config,
 			printf("LLM: Request cancelled.\n");
 			reply->deleteLater();
 			nam->deleteLater();
-			llm_log_finish(acc, "CANCELLED");
+			llm_log_finish(acc, "CANCELLED", request_timer->elapsed());
 			delete acc;
 			callback(false, "Request cancelled.");
 			return;
@@ -4287,11 +4610,12 @@ static inline void send_request_once(const LLMConfig &config,
 
 			llm_log_finish(acc, QString("REASONING LOOP (%1 chars of thinking, no content). Retrying with effort '%2'.")
 			                  .arg(acc->reasoning_content.size())
-			                  .arg(next_effort));
+			                  .arg(next_effort),
+			               request_timer->elapsed());
 			delete acc;
 			reply->deleteLater();
 			nam->deleteLater();
-			send_request_once(config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, callback, skip_examples, next_effort, compile_error, is_effect);
+			send_request_once(config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, callback, skip_examples, next_effort, compile_error, is_effect, effect_is_mono, system_prompt_override, raw_text_response, json_mode);
 			return;
 		}
 
@@ -4323,11 +4647,11 @@ static inline void send_request_once(const LLMConfig &config,
 			{
 				printf("LLM: Timeout detected. Retrying... (%d attempts left)\n", retries_left - 1);
 
-				llm_log_finish(acc, QString("TIMEOUT (HTTP %1), retrying (%2 attempts left).").arg(http_status).arg(retries_left - 1));
+				llm_log_finish(acc, QString("TIMEOUT (HTTP %1), retrying (%2 attempts left).").arg(http_status).arg(retries_left - 1), request_timer->elapsed());
 				delete acc;
 				reply->deleteLater();
 				nam->deleteLater();
-				send_request_once(config, current_code, prompt, history, cancel, retries_left - 1, temperature, progress_callback, callback, skip_examples, effective_effort, compile_error, is_effect);
+				send_request_once(config, current_code, prompt, history, cancel, retries_left - 1, temperature, progress_callback, callback, skip_examples, effective_effort, compile_error, is_effect, effect_is_mono, system_prompt_override, raw_text_response, json_mode);
 				return;
 			}
 
@@ -4336,7 +4660,11 @@ static inline void send_request_once(const LLMConfig &config,
 			const QString result = server_message.isEmpty()
 			  ? QString("ERROR (HTTP %1): %2").arg(http_status, reply->errorString())
 			  : QString("ERROR (HTTP %1): %2").arg(http_status, server_message);
-			llm_log_finish(acc, result);
+			llm_log_finish(acc, result, request_timer->elapsed());
+			llm_log_summary(config.model, http_status, acc->finish_reason, "error",
+			                0, 0, 0, 0, 0.0, llm_session_cost(), request_timer->elapsed(), false,
+			                server_message.isEmpty() ? reply->errorString() : server_message,
+			                request_fingerprint);
 			if (!server_message.isEmpty())
 			  callback(false, "Error from LLM server:\n" + server_message);
 			else
@@ -4346,8 +4674,12 @@ static inline void send_request_once(const LLMConfig &config,
 		}
 
 		// Flush anything not yet processed, including a trailing line without
-		// a newline (the stream is over, so no more data will arrive).
-		sse_feed(acc, reply->readAll(), true);
+		// a newline (the stream is over, so no more data will arrive). Count
+		// these bytes too, so the empty-response diagnostics see the whole
+		// response.
+		const QByteArray remaining = reply->readAll();
+		acc->raw_bytes += remaining.size();
+		sse_feed(acc, remaining, true);
 
 		reply->deleteLater();
 		nam->deleteLater();
@@ -4359,14 +4691,16 @@ static inline void send_request_once(const LLMConfig &config,
 
 		// Add this request's cost to the session total. The widget reads the
 		// total via llm_session_cost() and appends it to the LLM status box.
+		double request_cost = 0.0;
+		double session_cost = 0.0;
 		if (acc->prompt_tokens > 0)
 		{
-			const double cost =
+			request_cost =
 			  (double)acc->cache_hit_tokens / 1000000.0 * llm_cache_hit_price(config.model)
 			  + (double)acc->cache_miss_tokens / 1000000.0 * llm_cache_miss_price(config.model)
 			  + (double)acc->completion_tokens / 1000000.0 * llm_output_price(config.model);
-			const double total = llm_add_session_cost(cost);
-			printf("LLM: Session cost so far: %s\n", llm_format_dollars(total).toUtf8().constData());
+			session_cost = llm_add_session_cost(request_cost);
+			printf("LLM: Session cost so far: %s\n", llm_format_dollars(session_cost).toUtf8().constData());
 		}
 
 		// The response was cut off by the token limit, or the model spent its
@@ -4377,13 +4711,91 @@ static inline void send_request_once(const LLMConfig &config,
 		// OpenAI reasoning models; other providers run with thinking off and
 		// a retry would just reproduce the truncated response.)
 		const bool truncated = (acc->finish_reason == "length") || (acc->content.isEmpty() && !acc->reasoning_content.isEmpty());
-		llm_log_finish(acc, QString("finish_reason: %1; prompt=%2 tokens (cache hit=%3, cache miss=%4), completion=%5; truncated: %6")
+
+		// An HTTP 200 with nothing in it: no content, no finish_reason, no
+		// usage. Seen from the DeepSeek relay with response_format
+		// json_object on a request it could not turn into JSON. Without this
+		// check the log claimed "status: ok" and the turn vanished silently.
+		const bool empty_response = acc->content.isEmpty()
+		                            && acc->reasoning_content.isEmpty()
+		                            && acc->finish_reason.isEmpty()
+		                            && acc->prompt_tokens == 0
+		                            && acc->completion_tokens == 0;
+		if (empty_response || !acc->stream_error.isEmpty())
+		{
+			QString why = !acc->stream_error.isEmpty()
+			  ? "STREAM ERROR: " + acc->stream_error
+			  : QString("EMPTY RESPONSE (HTTP %1: no content, no finish_reason, no usage)").arg(http_status);
+			if (acc->unparsed_lines > 0)
+			  why += QString(" (%1 unparseable stream line(s); the reply was not SSE JSON)").arg(acc->unparsed_lines);
+			if (acc->raw_bytes > 0)
+			  why += QString(" (%1 raw response byte(s) received)").arg(acc->raw_bytes);
+			{
+			  const QByteArray content_type = reply->rawHeader("content-type");
+			  const QByteArray request_id = reply->rawHeader("x-request-id");
+			  if (!content_type.isEmpty() || !request_id.isEmpty())
+			    why += QString(" [content-type=%1, request-id=%2]")
+			      .arg(content_type.isEmpty() ? QString("(none)") : QString::fromUtf8(content_type),
+			           request_id.isEmpty() ? QString("(none)") : QString::fromUtf8(request_id));
+			}
+			llm_log_finish(acc, why, request_timer->elapsed());
+			llm_log_summary(config.model, http_status, acc->finish_reason, "error",
+			                acc->prompt_tokens, acc->cache_hit_tokens, acc->cache_miss_tokens, acc->completion_tokens,
+			                request_cost, session_cost, request_timer->elapsed(), false, why, request_fingerprint);
+
+			// One retry: an empty 200 is usually transient (a relay hiccup, a
+			// constrained-decoder dead end). The retry is logged as its own
+			// request, so both attempts stay auditable.
+			//
+			// A retry only makes sense when the failure can be transient. If
+			// the retry is also empty, the prompt/decoder is the problem; stop
+			// instead of burning another 4 s (~/.radium/llm.log
+			// 2026-11-14T16:27:26 failed twice with the identical body).
+			const bool repeated_failure = retried_identical_request && retried_fingerprint == request_fingerprint;
+			if (empty_response && repeated_failure)
+			{
+				printf("LLM: Empty response again for the retry (%s). Not retrying.\n",
+				       request_fingerprint.toUtf8().constData());
+				llm_log_note(QString("empty response again for the retry (%1); not retrying").arg(request_fingerprint));
+			}
+			else if (retries_left > 0 && acc->stream_error.isEmpty())
+			{
+				// A byte-identical retry can reproduce a deterministic JSON-mode
+				// dead end. In JSON mode the retry carries a short reminder, so it
+				// is a different request; the extra sentence is invisible to the
+				// user and the failure log keeps both fingerprints.
+				const QString retry_prompt = json_mode
+				  ? prompt + QString("\n\n(Your previous reply was empty. Reply with the JSON object now.)")
+				  : prompt;
+				printf("LLM: Empty response (HTTP %s). Retrying... (%d attempts left)\n",
+				       http_status.toUtf8().constData(), retries_left);
+				delete acc;
+				send_request_once(config, current_code, retry_prompt, history, cancel, retries_left - 1, temperature, progress_callback, callback, skip_examples, effective_effort, compile_error, is_effect, effect_is_mono, system_prompt_override, raw_text_response, json_mode, /*retried_identical_request=*/empty_response);
+				return;
+			}
+
+			callback(false, empty_response
+			         ? QString("Error: the LLM returned an empty response (HTTP %1). Try again, or rephrase the request "
+			                   "(for example name the parameter you want changed).").arg(http_status)
+			         : "Error from the LLM stream:\n" + acc->stream_error);
+			delete acc;
+			return;
+		}
+
+		llm_log_finish(acc, QString("finish_reason: %1; http=%2; prompt=%3 tokens (cache hit=%4, cache miss=%5), completion=%6; cost=%7 (session %8); truncated: %9")
 		                  .arg(acc->finish_reason)
+		                  .arg(http_status)
 		                  .arg(acc->prompt_tokens)
 		                  .arg(acc->cache_hit_tokens)
 		                  .arg(acc->cache_miss_tokens)
 		                  .arg(acc->completion_tokens)
-		                  .arg(truncated ? "yes" : "no"));
+		                  .arg(acc->prompt_tokens > 0 ? llm_format_dollars(request_cost) : QString("unknown (no usage reported)"))
+		                  .arg(llm_format_dollars(session_cost))
+		                  .arg(truncated ? "yes" : "no"),
+		               request_timer->elapsed());
+		llm_log_summary(config.model, http_status, acc->finish_reason, "ok",
+		                acc->prompt_tokens, acc->cache_hit_tokens, acc->cache_miss_tokens, acc->completion_tokens,
+		                request_cost, session_cost, request_timer->elapsed(), truncated, QString(), request_fingerprint);
 		const bool can_retry_at_lower_effort = thinking_enabled
 		                                       || (is_openai_reasoning_model(config) && !is_deepseek(config) && effective_effort != "off");
 		if (truncated && !can_retry_at_lower_effort)
@@ -4392,7 +4804,9 @@ static inline void send_request_once(const LLMConfig &config,
 			// certainly cut off mid-program (a syntax error follows, and
 			// the fix loop then repairs it - possibly in partial-fix mode
 			// for long programs). Note it for the log.
-			llm_log_note("LLM response truncated by the token limit - the returned code is probably cut off mid-program.");
+			llm_log_note(raw_text_response
+			             ? "LLM response truncated by the token limit."
+			             : "LLM response truncated by the token limit - the returned code is probably cut off mid-program.");
 		}
 		if (truncated && can_retry_at_lower_effort)
 		{
@@ -4406,21 +4820,23 @@ static inline void send_request_once(const LLMConfig &config,
 			       (long long)acc->reasoning_content.size(),
 			       next_effort.toUtf8().constData());
 			delete acc;
-			send_request_once(config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, callback, skip_examples, next_effort, compile_error, is_effect);
+			send_request_once(config, current_code, prompt, history, cancel, retries_left, temperature, progress_callback, callback, skip_examples, next_effort, compile_error, is_effect, effect_is_mono, system_prompt_override, raw_text_response, json_mode);
 			return;
 		}
 
 		if (acc->content.isEmpty())
 		{
 			if (!acc->reasoning_content.isEmpty())
-			  callback(false, "Error: empty response from the LLM (the model produced reasoning/thinking but no code).");
+			  callback(false, raw_text_response
+			           ? "Error: empty response from the LLM (the model produced reasoning/thinking but no content)."
+			           : "Error: empty response from the LLM (the model produced reasoning/thinking but no code).");
 			else
 			  callback(false, "Error: empty response from the LLM.");
 			delete acc;
 			return;
 		}
 
-		const QString code = sanitize_code(acc->content);
+		const QString code = raw_text_response ? acc->content.trimmed() : sanitize_code(acc->content);
 
 		/* Comment out this part. If it doesn't compile, just send it back to the LLM instead.
 		if (!code.contains("process"))
@@ -4462,6 +4878,25 @@ static inline void send_prompt(const LLMConfig &config,
                                bool effect_is_mono = false)
 {
 	send_request_once(config, current_code, prompt, history, cancel, 2, temperature, progress_callback, callback, skip_examples, QString(), compile_error, is_effect, effect_is_mono);
+}
+
+// Generic chat entry point (no Faust code generation involved): sends
+// 'system_prompt' followed by 'history' and 'user_message', and returns the
+// raw assistant text as-is (no code extraction or sanitization). Used by the
+// instrument effect-tuning session. Async; the callback runs on the main
+// thread. All error handling, retries, logging and cost tracking are shared
+// with send_prompt.
+static inline void send_chat(const LLMConfig &config,
+                             const QString &system_prompt,
+                             const QString &user_message,
+                             std::function<void(bool ok, QString result_or_error)> callback,
+                             const QJsonArray &history = QJsonArray(),
+                             std::shared_ptr<std::atomic_bool> cancel = std::shared_ptr<std::atomic_bool>(),
+                             double temperature = 0.2,
+                             std::function<void(int reasoning_chars, int content_chars)> progress_callback = std::function<void(int, int)>(),
+                             bool json_mode = false)
+{
+	send_request_once(config, QString(), user_message, history, cancel, 2, temperature, progress_callback, callback, true, QString(), QString(), false, false, system_prompt, true, json_mode);
 }
 
 } // namespace llm

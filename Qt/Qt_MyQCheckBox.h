@@ -17,11 +17,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #ifndef QT_MYQCHECKBOX_H
 #define QT_MYQCHECKBOX_H
 
+#include <cmath>
 #include <functional>
 
 #include <QCheckBox>
 #include <QMouseEvent>
 #include <QString>
+#include <QStringList>
 #include <QPainter>
 
 //#include "../Qt/EditorWidget.h"
@@ -75,6 +77,7 @@ struct MyQCheckBox_OnlyCustomPainting : public QCheckBox{
   void init(void){
     setMouseTracking(true);
     _selected_color = "check_box_selected_v2";
+    init_attention_timer();
   }
   
   QString vertical_text;
@@ -110,6 +113,82 @@ struct MyQCheckBox_OnlyCustomPainting : public QCheckBox{
   bool _popup_menu_is_visible = false;
 
   bool _show_enabled_marker = true;
+
+  // Subtle pulsing highlight for a checkbox that should draw attention while
+  // it is in its inactive state (used by the LLM button while the terminal
+  // is hidden).
+  bool _attention = false;
+  int _attention_phase = 0;
+  QTimer _attention_timer;
+
+  // Optional sequence of SVG files to cycle through while attention is on.
+  QStringList _attention_icon_sequence;
+  int _attention_icon_sequence_index = 0;
+
+  void init_attention_timer(void){
+    _attention_timer.setInterval(80);
+
+    // The timeout can already be queued when the widget is being hidden or
+    // deleted. Guard both the object lifetime and the attention state before
+    // touching any member data.
+    IsAlive is_alive(this);
+    QObject::connect(&_attention_timer, &QTimer::timeout, this, [this, is_alive](){
+      if (is_alive == NULL)
+        return;
+
+      if (!_attention || !isVisible())
+        return;
+
+      _attention_phase = (_attention_phase + 1) % 40;
+
+      if ((_attention_phase % 4) == 0 && _attention_icon_sequence.isEmpty() == false){
+        _attention_icon_sequence_index = (_attention_icon_sequence_index + 1) % _attention_icon_sequence.size();
+        setText(_attention_icon_sequence[_attention_icon_sequence_index]);
+      }
+
+      update();
+    });
+  }
+
+  void set_attention_icon_sequence(const QStringList &sequence){
+    _attention_icon_sequence = sequence;
+    _attention_icon_sequence_index = 0;
+
+    if (_attention && _attention_icon_sequence.isEmpty() == false)
+      setText(_attention_icon_sequence[0]);
+  }
+
+  void update_attention_timer(void){
+    if (_attention && isVisible())
+      _attention_timer.start();
+    else
+      _attention_timer.stop();
+  }
+
+  void set_attention(bool attention){
+    if (_attention == attention)
+      return;
+
+    _attention = attention;
+    _attention_phase = 0;
+    _attention_icon_sequence_index = 0;
+
+    if (_attention && _attention_icon_sequence.isEmpty() == false)
+      setText(_attention_icon_sequence[0]);
+
+    update_attention_timer();
+    update();
+  }
+
+  void showEvent(QShowEvent *event) override {
+    QCheckBox::showEvent(event);
+    update_attention_timer();
+  }
+
+  void hideEvent(QHideEvent *event) override {
+    QCheckBox::hideEvent(event);
+    update_attention_timer();
+  }
   
   void enterEvent(QEnterEvent *event) override {
     if (_hovered_callback) {
@@ -232,7 +311,14 @@ struct MyQCheckBox_OnlyCustomPainting : public QCheckBox{
                                                                        
                                                                        g_uninitialized_dyn);
                                       });
-  
+
+    if (_attention && !isChecked() && isEnabled()) {
+      const double pulse = (std::sin(_attention_phase * 2.0 * 3.14159265358979323846 / 40.0) + 1.0) / 2.0;
+      const int alpha = 20 + (int)(pulse * 90.0);
+      p.setPen(QPen(QColor(255, 214, 0, alpha), 1.2));
+      p.setBrush(Qt::NoBrush);
+      p.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
+    }
   }
 
   

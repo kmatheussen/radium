@@ -17,9 +17,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 
 #include "../common/sequencer_proc.h"
+#include "../common/dyn_type.h"
+#include "../common/hashmap_proc.h"
+#include "../common/settings_proc.h"
 
 #include "../audio/SoundPlugin_proc.h"
 #include "../audio/SoundPluginRegistry_proc.h"
+#include "../audio/audio_instrument_proc.h"
+#include "../audio/undo_audio_effect_proc.h"
+#include "../audio/Modulator_plugin_proc.h"
+#include "../audio/SoundProducer_proc.h"
+#include "../audio/Mixer_proc.h"
+#include "../audio/AudioMeasurements.h"
+#include "../common/sequencer_timing_proc.h"
 
 #include "../api/api_gui_proc.h"
 #include "../api/api_proc.h"
@@ -32,6 +42,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_colors_proc.h"
 
 #include "Qt_MyQScrollBar.hpp"
+
+#include "LLM_fx_tune.hpp"
+#include "LLM_fx_tune_widget.hpp"
+#include "Qt_instruments_proc.h"
 
 /*
 class Pd_Plugin_widget;
@@ -48,13 +62,189 @@ static Pd_Plugin_widget *AUDIOWIDGET_get_pd_plugin_widget(Audio_instrument_widge
 #include "mQt_compressor_widget_callbacks.h"
 
 #include "../mixergui/QM_chip.h"
+#include "../mixergui/QM_MixerWidget.h"
+#include "../mixergui/undo_mixer_connections_proc.h"
 #include "../audio/Bus_plugins_proc.h"
+
+#include <algorithm>
+#include <cmath>
 
 
 //extern void BottomBar_set_system_audio_instrument_widget_and_patch(Ui::Audio_instrument_widget *system_audio_instrument_widget, struct Patch *patch);
 
 
 namespace{
+
+// A plugin type that makes sense as an insert effect: it processes audio and
+// is not an instrument, router or internal system plugin.
+static bool is_instrument_category(const char *category)
+{
+  if (category == NULL)
+    return false;
+
+  const QString lower = QString::fromUtf8(category).toLower();
+  return lower.contains("instrument") || lower.contains("synth");
+}
+
+static bool is_excluded_effect_type(const QString &type_name, const QString &name)
+{
+  // Internal routing/system plugins are not useful as insert effects.
+  if (type_name == "Bus" || type_name == "Send" || type_name == "Receive"
+      || type_name == "Patchbay" || type_name == "Jack" || type_name == "Seqtrack"
+      || type_name == "MIDI Messages" || type_name == "Timeskew")
+    return true;
+  if (name.startsWith("System "))
+    return true;
+  return false;
+}
+
+static bool is_insertable_effect_type(const SoundPluginType *type)
+{
+  if (type == NULL || type->type_name == NULL || type->name == NULL)
+    return false;
+
+  // For direct/built-in plugins 'is_instrument' is reliable. For container
+  // plugins (VST/VST3/AU/LV2) it is initially true and later becomes
+  // 'acceptsMidi()', which is wrong for MIDI-controlled effects such as
+  // autotune. Use audio I/O and the category for those instead.
+  if (type->container == NULL && type->is_instrument)
+    return false;
+
+  if (type->num_inputs <= 0 || type->num_outputs <= 0)
+    return false;
+
+  const QString type_name = QString::fromUtf8(type->type_name);
+  const QString name = QString::fromUtf8(type->name);
+
+  if (is_excluded_effect_type(type_name, name))
+    return false;
+
+  if (type->category != NULL && is_instrument_category(type->category))
+    return false;
+
+  return true;
+}
+
+static void add_catalog_plugin(QVector<radium::llm::FxPlugin> &plugins,
+                               QSet<QString> &seen,
+                               const QString &type_name,
+                               const QString &name,
+                               const QString &container_name)
+{
+  const QString key = radium::llm::fx_normalize_plugin_key(container_name)
+                    + "\n" + radium::llm::fx_normalize_plugin_key(type_name)
+                    + "\n" + radium::llm::fx_normalize_plugin_key(name);
+  if (seen.contains(key))
+    return;
+  seen.insert(key);
+  plugins.append(radium::llm::FxPlugin{type_name, name, container_name, QString()});
+}
+
+struct InsertedEffectPlugin{
+  radium::llm::FxPlugin fx;
+  instrument_t instrument_id;
+};
+
+// Finds the effect plugins inserted after 'patch', in signal-chain order.
+// Traversal stops at the main pipe, buses, instruments and routing plugins,
+// so only plugins that are actually part of this instrument's insert chain
+// are returned.
+static void find_inserted_effect_plugins_recursive(struct Patch *patch,
+                                                   QVector<InsertedEffectPlugin> &ret,
+                                                   QSet<instrument_t> &visited)
+{
+  if (patch == NULL || visited.contains(patch->id))
+    return;
+  visited.insert(patch->id);
+
+  const int num_out_connections = CHIP_get_num_out_connections(patch);
+  for (int i = 0; i < num_out_connections; i++){
+    struct Patch *dest = CHIP_get_dest(patch, i);
+    if (dest == NULL || AUDIO_is_permanent_patch(dest))
+      continue;
+
+    SoundPlugin *dest_plugin = (SoundPlugin*)dest->patchdata;
+    if (dest_plugin == NULL || !is_insertable_effect_type(dest_plugin->type))
+      continue;
+
+    InsertedEffectPlugin inserted;
+    inserted.fx.type_name = QString::fromUtf8(dest_plugin->type->type_name);
+    inserted.fx.name = QString::fromUtf8(dest_plugin->type->name);
+    inserted.fx.container_name = dest_plugin->type->container == NULL
+                               ? QString()
+                               : QString::fromUtf8(dest_plugin->type->container->name);
+    // The patch name ("Autotune") is what distinguishes two instances of the
+    // same plugin type ("Faust Dev 2") in the prompt and in remove_plugins.
+    inserted.fx.instrument_name = dest->name == NULL ? QString() : QString::fromUtf8(dest->name);
+    inserted.instrument_id = dest->id;
+    ret.append(inserted);
+
+    find_inserted_effect_plugins_recursive(dest, ret, visited);
+  }
+}
+
+static QVector<InsertedEffectPlugin> find_inserted_effect_plugins(struct Patch *patch)
+{
+  QVector<InsertedEffectPlugin> ret;
+  QSet<instrument_t> visited;
+  find_inserted_effect_plugins_recursive(patch, ret, visited);
+  return ret;
+}
+
+// The inserted effects, in signal-chain order, one entry per instance. They
+// are deliberately not deduplicated by plugin type: two Faust Dev 2 effects
+// ("Autotune", "Distortion") are different effects at different positions
+// (~/.radium/llm.log 2026-11-14T19:19:40).
+static QVector<radium::llm::FxPlugin> get_inserted_effect_plugin_catalog(struct Patch *patch)
+{
+  QVector<radium::llm::FxPlugin> ret;
+
+  for (const InsertedEffectPlugin &inserted : find_inserted_effect_plugins(patch))
+    ret.append(inserted.fx);
+
+  return ret;
+}
+
+// Inserts 'new_patch' directly after 'insert_after': all of insert_after's
+// current destinations are rewired through the new patch. Used for both
+// regular effect plugins and the auto-created Faust Dev 2 effect.
+static struct Patch *insert_effect_patch_after(struct Patch *insert_after, struct Patch *new_patch)
+{
+  if (insert_after == NULL || new_patch == NULL)
+    return NULL;
+
+  struct Patch *main_pipe_patch = get_main_pipe_patch();
+  R_ASSERT_RETURN_IF_FALSE2(main_pipe_patch != NULL, NULL);
+
+  QVector<struct Patch*> destinations;
+  const int num_out_connections = CHIP_get_num_out_connections(insert_after);
+  for (int i = 0; i < num_out_connections; i++){
+    struct Patch *dest = CHIP_get_dest(insert_after, i);
+    if (dest != NULL)
+      destinations.append(dest);
+  }
+
+  ADD_UNDO(MixerConnections_CurrPos());
+
+  MW_connect(insert_after, new_patch, ConnectionType::IS_SEND);
+
+  if (destinations.isEmpty()){
+    MW_connect(new_patch, main_pipe_patch, ConnectionType::IS_SEND);
+  } else {
+    for (struct Patch *dest : destinations){
+      MW_disconnect(insert_after, dest);
+      MW_connect(new_patch, dest, ConnectionType::IS_SEND);
+    }
+  }
+
+  return new_patch;
+}
+
+static bool should_animate_llm_checkbox(void)
+{
+  return !SETTINGS_read_bool("llm_assistant_opened_twice", false);
+}
+
 // A small status light in the two narrow section headers. The headers stay
 // visible when the compressor/equalizer body is hidden, so the light shows
 // whether the section is enabled even when its controls are not visible.
@@ -141,13 +331,23 @@ public:
   
   Sample_requester_widget *_sample_requester_widget;
   Compressor_widget *_comp_widget;
+  LLM_fx_tune_widget *_fx_tune_widget;
+  MyQCheckBox *_llm_checkbox;
   Section_enabled_indicator *_compressor_enabled_indicator;
   Section_enabled_indicator *_equalizer_enabled_indicator;
 
   int64_t _mixerstrip_guinum = -1;
 
+  // Most recent effect instrument created by the LLM in this widget. Used as
+  // the target for "switch to that instrument" when the reply does not repeat
+  // the instrument name.
+  instrument_t _last_created_effect_id = {-1};
+
   SizeType _size_type;
   SizeType _size_type_before_hidden;
+  // Set while the widget is hidden, where its minimum height is temporarily
+  // dropped so it does not prevent the lower tabs from being minimized.
+  int _minimum_height_before_hidden = -1;
   //bool _was_large_before_hidden;
 
   static void set_arrow_style(QWidget *arrow, bool set_size_policy=true){
@@ -187,6 +387,8 @@ public:
     , _patch(patch)
     , _plugin_widget(NULL)
     , _sample_requester_widget(NULL)
+    , _fx_tune_widget(NULL)
+    , _llm_checkbox(NULL)
     , _compressor_enabled_indicator(NULL)
     , _equalizer_enabled_indicator(NULL)
       //, _is_large(false)
@@ -349,6 +551,1145 @@ public:
     filters_widget->setVisible(plugin->show_equalizer_gui);
 
 
+    // LLM effect tuning terminal. Placed in the outer grid (row 1, below
+    // the scroll area) so it also stays visible in Half/Full mode, where the
+    // effects_layout widgets are hidden.
+    {
+      auto read_catalog = [this]() -> QVector<radium::llm::FxParamState>
+      {
+        QVector<radium::llm::FxParamState> states;
+
+        struct Patch *patch = _patch.data();
+        if (patch == NULL)
+          return states;
+
+        SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+        if (plugin == NULL)
+          return states;
+
+        const bool is_instrument = plugin->type->is_instrument;
+        for (const radium::llm::FxParam &param : radium::llm::fx_catalog()){
+          // Note duplicator voices only do something for a patch that plays
+          // notes. A bus (or an effect used as a patch) gets no note events,
+          // so leave them out of the prompt and of the accepted changes
+          // instead of offering controls that cannot change the sound.
+          if (!is_instrument && radium::llm::fx_voice_number(param.name, NULL) > 0)
+            continue;
+
+          radium::llm::FxParamState state;
+          state.param = param;
+          state.current_native = PLUGIN_get_effect_from_name(plugin, param.name.toUtf8().constData(), VALUE_FROM_STORAGE, EFFECT_FORMAT_NATIVE);
+          // Bus sends are linear gains natively, but the catalog (and the
+          // LLM) works in dB.
+          if (param.is_gain_db)
+            state.current_native = gain2db(state.current_native);
+          state.has_modulator = hasModulator(patch->id, param.name.toUtf8().constData());
+          states.append(state);
+        }
+
+        return states;
+      };
+
+      auto read_instrument_context = [this]() -> radium::llm::FxInstrumentContext
+      {
+        radium::llm::FxInstrumentContext context;
+
+        struct Patch *patch = _patch.data();
+        if (patch == NULL)
+          return context;
+
+        SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+        if (plugin == NULL || plugin->type == NULL)
+          return context;
+
+        const SoundPluginType *type = plugin->type;
+        // Controls whose display text the plugin type cannot produce (a missing
+        // case in its get_display_value_string); logged once, never a dialog.
+        QStringList undisplayable_control_numbers;
+
+        // Song tempo/signature, so durations can be expressed musically.
+        // (g_rt_sequencer_bpm/_signature are updated with the audio blocks,
+        // so they describe the position the measurements come from.)
+        {
+          const double bpm = g_rt_sequencer_bpm;
+          if (bpm > 1.0 && bpm < 999.0){
+            context.bpm = bpm;
+            context.signature_numerator = (int)g_rt_sequencer_signature.numerator;
+            context.signature_denominator = (int)g_rt_sequencer_signature.denominator;
+          }
+        }
+        // Why the prompt has no measurements (logged, so "the instrument was
+        // not audible" can be told apart from "the feature is broken").
+        QString measurement_missing_reason;
+        context.type_name = type->type_name == NULL ? QString() : QString::fromUtf8(type->type_name);
+        context.plugin_name = type->name == NULL ? QString() : QString::fromUtf8(type->name);
+        context.plugin_version = type->version;
+        context.is_instrument = type->is_instrument;
+        context.instrument_name = patch->name == NULL ? QString() : QString::fromUtf8(patch->name);
+
+        // The exact names the user may ask to switch to. The terminal of a
+        // newly switched-to instrument has an empty history, so without this
+        // list (and the previous name) "go back to the previous instrument"
+        // and "the main bus" cannot be resolved
+        // (~/.radium/llm.log 2026-11-14T16:27:08, 16:27:15).
+        context.previous_instrument_name = radium::llm::fx_previous_instrument_name();
+        {
+          const int max_listed = 32;
+          int num_listed = 0;
+          for (int i = 0 ; i < getNumAudioInstruments() ; i++){
+            struct Patch *candidate = PATCH_get_from_id(getAudioInstrumentId(i));
+            if (candidate == NULL || candidate->patchdata == NULL || candidate->name == NULL)
+              continue;
+
+            SoundPlugin *candidate_plugin = (SoundPlugin*)candidate->patchdata;
+            if (candidate_plugin == NULL || candidate_plugin->type == NULL)
+              continue;
+
+            // Modulators are internal controller instruments, not something the
+            // user switches to by name.
+            if (candidate_plugin->type->type_name != NULL && !strcmp(candidate_plugin->type->type_name, "Modulator"))
+              continue;
+
+            if (num_listed >= max_listed){
+              context.hidden_audio_instruments++;
+              continue;
+            }
+
+            radium::llm::FxAudioInstrument entry;
+            entry.name = QString::fromUtf8(candidate->name);
+            entry.plugin_name = candidate_plugin->type->name == NULL ? QString() : QString::fromUtf8(candidate_plugin->type->name);
+            entry.type_name = candidate_plugin->type->type_name == NULL ? QString() : QString::fromUtf8(candidate_plugin->type->type_name);
+            entry.is_current = (candidate == patch);
+            context.audio_instruments.append(entry);
+            num_listed++;
+          }
+        }
+
+        // One short line about the plugin (vendor + category, say), when the
+        // plugin type can provide one. Falls back to the plugin's info text,
+        // which is mostly metadata ("Version", "Accepts MIDI", ...) the LLM
+        // does not need.
+        {
+          auto useful_description = [](const QString &text) -> QString {
+            const QString simplified = text.simplified();
+            // Faust Dev 2's summary is an HTML blurb (~160 chars on every
+            // turn); it says nothing about the generated effect.
+            if (simplified.startsWith("HTML:", Qt::CaseInsensitive))
+              return QString();
+            return simplified.left(160);
+          };
+
+          char summary[192] = {0};
+          PLUGIN_get_plugin_summary(plugin, summary, sizeof(summary));
+          if (summary[0] != 0)
+            context.description = useful_description(QString::fromUtf8(summary));
+          if (context.description.isEmpty() && type->info != NULL)
+            context.description = useful_description(QString::fromUtf8(type->info));
+        }
+
+        if (!undisplayable_control_numbers.isEmpty())
+          radium::llm::llm_log_note(QString("instrument %1 [%2]: controls without a display text (missing case "
+                                            "in the plugin type): %3 (of %4 controls)")
+                                    .arg(context.plugin_name, context.type_name,
+                                         undisplayable_control_numbers.join(", "))
+                                    .arg(type->num_effects));
+
+        // (Logged after the block below has computed the reason.)
+        // What the instrument currently measures (spectrum/levels), when it
+        // has been audible recently. The capture target is set here too, so the
+        // audio thread starts collecting this instrument's output.
+        {
+          SoundProducer *sound_producer = SP_get_sound_producer(plugin);
+          MEASUREMENTS_set_target(sound_producer, plugin);
+
+          if (getenv("RADIUM_DEBUG_MEASUREMENTS") != NULL)
+            printf("measurements: host: patch=%p plugin=%p sound_producer=%p (type %s)\n",
+                   (void*)patch, (void*)plugin, (void*)sound_producer,
+                   type->name == NULL ? "?" : type->name);
+
+          AudioAnalysis analysis;
+          MeasurementsStatus status = sound_producer == NULL
+            ? MEASUREMENTS_STATUS_NO_PRODUCER
+            : MEASUREMENTS_get_status(sound_producer, plugin, (int)MIXER_get_sample_rate(), &analysis);
+
+          // Nothing yet? The target may have been selected only a moment ago
+          // (or the instrument only just started playing): the first partial
+          // block is published after CAPTURE_FRAMES/8 frames (~375 ms at
+          // 48 kHz), so wait longer than that instead of sending a prompt
+          // without measurements. A 200 ms wait always timed out right after
+          // a target switch (~/.radium/llm.log 2026-11-14T16:26:36).
+          if (status != MEASUREMENTS_STATUS_OK && sound_producer != NULL
+              && MEASUREMENTS_wait_for_block(sound_producer, plugin, 500))
+            status = MEASUREMENTS_get_status(sound_producer, plugin, (int)MIXER_get_sample_rate(), &analysis);
+
+          const bool have_measurement = status == MEASUREMENTS_STATUS_OK && analysis.valid;
+
+          if (!have_measurement){
+            switch(status){
+            case MEASUREMENTS_STATUS_NO_PRODUCER:     measurement_missing_reason = "no SoundProducer for this instrument"; break;
+            case MEASUREMENTS_STATUS_NOT_TARGET:      measurement_missing_reason = "another instrument is selected for the measurements"; break;
+            case MEASUREMENTS_STATUS_NEVER_CAPTURED:  measurement_missing_reason = QString("no complete measurement block is available yet since it was selected (%1 capture calls, %2 blocks)")
+                                                                                     .arg(MEASUREMENTS_get_num_capture_calls())
+                                                                                     .arg(MEASUREMENTS_get_num_captured_blocks()); break;
+            case MEASUREMENTS_STATUS_SILENT:          measurement_missing_reason = QString("the instrument's output was silent (%1 capture calls, %2 blocks)")
+                                                                                     .arg(MEASUREMENTS_get_num_capture_calls())
+                                                                                     .arg(MEASUREMENTS_get_num_captured_blocks()); break;
+            case MEASUREMENTS_STATUS_NO_ANALYZER:     measurement_missing_reason = "libfftw3f is not available"; break;
+            case MEASUREMENTS_STATUS_OK:              measurement_missing_reason = "unexpected status"; break;
+            }
+          }
+
+          if (have_measurement){
+            context.measurement.valid = true;
+            context.measurement.sample_rate = analysis.sample_rate;
+            context.measurement.peak_db = analysis.peak_db;
+            context.measurement.rms_db = analysis.rms_db;
+            context.measurement.crest_db = analysis.crest_db;
+            context.measurement.loudness_momentary_lufs = analysis.loudness_momentary_lufs;
+            context.measurement.loudness_loudest_lufs = analysis.loudness_loudest_lufs;
+            context.measurement.loudness_window_lufs = analysis.loudness_window_lufs;
+            context.measurement.true_peak_db = analysis.true_peak_db;
+            context.measurement.stereo_correlation = analysis.stereo_correlation;
+            context.measurement.stereo_side_db = analysis.stereo_side_db;
+            context.measurement.stereo_balance_db = analysis.stereo_balance_db;
+            context.measurement.centroid_hz = analysis.centroid_hz;
+            context.measurement.flatness = analysis.flatness;
+            context.measurement.hum_db = analysis.hum_db;
+            context.measurement.hum_hz = analysis.hum_hz;
+            context.measurement.dc_offset = analysis.dc_offset;
+            context.measurement.sub_bass_db = analysis.sub_bass_db;
+            context.measurement.attack_db_per_ms = analysis.attack_db_per_ms;
+            context.measurement.onsets_per_second = analysis.onsets_per_second;
+            context.measurement.decay_time_s = analysis.decay_time_s;
+            context.measurement.tail_db = analysis.tail_db;
+            context.measurement.age_ms = MEASUREMENTS_get_age_ms(sound_producer, plugin);
+            context.measurement.num_frames = analysis.num_frames;
+            for (int band = 0; band < AUDIO_ANALYZER_NUM_BANDS; band++){
+              const AudioAnalyzerBand edges = AUDIO_ANALYZER_band(band);
+              context.measurement.bands.append(QString("%1-%2 Hz %3")
+                                               .arg((int)edges.low_hz)
+                                               .arg((int)edges.high_hz)
+                                               .arg(analysis.band_db[band], 0, 'f', 0));
+            }
+          }
+        }
+
+        if (!measurement_missing_reason.isEmpty())
+          radium::llm::llm_log_note("no sound measurements: " + measurement_missing_reason);
+
+        const int max_prompt_params = 256;
+        for (int effect_num = 0; effect_num < type->num_effects; effect_num++){
+          if (type->effect_is_visible != NULL && !type->effect_is_visible(plugin, effect_num))
+            continue;
+
+          const char *effect_name = PLUGIN_get_effect_name(plugin, effect_num);
+          if (effect_name == NULL || effect_name[0] == 0)
+            continue;
+
+          // Generic MIDI controller controls ("Breath (CH 3)", "ModWheel (CH
+          // 12)", ...) cannot shape a mixing change, and for some plugins they
+          // are almost the whole control list. Drop them before the size cap
+          // so they cannot crowd out the plugin's real controls.
+          {
+            radium::llm::FxInstrumentParamState midi_probe;
+            midi_probe.name = QString::fromUtf8(effect_name);
+            if (radium::llm::fx_is_midi_controller_param(midi_probe)){
+              context.hidden_midi_controls++;
+              continue;
+            }
+          }
+
+          const float current_scaled = PLUGIN_get_effect_value2(plugin, effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_SCALED);
+          if (!std::isfinite(current_scaled) || current_scaled < -0.001f || current_scaled > 1.001f){
+            context.omitted_params++;
+            continue;
+          }
+
+          if (context.params.size() >= max_prompt_params){
+            context.omitted_params++;
+            continue;
+          }
+
+          radium::llm::FxInstrumentParamState param;
+          param.effect_num = effect_num;
+          param.name = QString::fromUtf8(effect_name);
+          param.display_name = param.name;
+          if (type->get_displayable_effect_name != NULL){
+            const char *display_name = type->get_displayable_effect_name(plugin, effect_num);
+            if (display_name != NULL && display_name[0] != 0)
+              param.display_name = QString::fromUtf8(display_name);
+          }
+          param.current_scaled = std::max(0.0f, std::min(1.0f, current_scaled));
+          param.current_native = PLUGIN_get_effect_value2(plugin, effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_NATIVE);
+
+          {
+            float min_native = 0.0f;
+            float max_native = 0.0f;
+            char unit[64] = {0};
+            if (PLUGIN_get_effect_native_range(plugin, effect_num, &min_native, &max_native, unit, sizeof(unit))
+                && std::isfinite(min_native) && std::isfinite(max_native)
+                && min_native < max_native && std::isfinite(param.current_native)
+                && param.current_native >= min_native - 0.001f
+                && param.current_native <= max_native + 0.001f){
+              param.has_native_range = true;
+              param.min_native = min_native;
+              param.max_native = max_native;
+              if (unit[0] != 0)
+                param.unit = QString::fromUtf8(unit);
+            } else {
+              // Fall back to the normalized 0..1 range: the real range is
+              // unknown, so the LLM must not infer values from the display
+              // text (see FxInstrumentParamState::is_clamped).
+              param.is_clamped = true;
+            }
+          }
+
+          const char *description = type->get_effect_description != NULL
+                                  ? type->get_effect_description(plugin, effect_num)
+                                  : NULL;
+          // The prompt sends at most FX_CONTROL_DESCRIPTION_MAX characters of
+          // this (it is per-control text, multiplied by the control count).
+          if (description != NULL)
+            param.description = QString::fromUtf8(description).simplified().left(radium::llm::FX_CONTROL_DESCRIPTION_MAX * 2);
+
+          // A plugin may know the unit without reporting a native range (all
+          // JUCE-hosted plugins do: their values are normalized, but "%", "ms"
+          // and "dB" are known). Without this the prompt would describe the
+          // control as a bare 0..1 position.
+          if (param.unit.isEmpty()){
+            char effect_unit[32] = {0};
+            PLUGIN_get_effect_unit(plugin, effect_num, effect_unit, sizeof(effect_unit));
+            if (effect_unit[0] != 0)
+              param.unit = QString::fromUtf8(effect_unit).simplified().left(12);
+          }
+
+          switch (PLUGIN_get_effect_format(plugin, effect_num)){
+            case EFFECT_FORMAT_FLOAT: param.format = radium::llm::FX_INSTRUMENT_PARAM_FLOAT; break;
+            case EFFECT_FORMAT_INT: param.format = radium::llm::FX_INSTRUMENT_PARAM_INT; break;
+            case EFFECT_FORMAT_BOOL: param.format = radium::llm::FX_INSTRUMENT_PARAM_BOOL; break;
+            case EFFECT_FORMAT_RADIO: param.format = radium::llm::FX_INSTRUMENT_PARAM_RADIO; break;
+            default: param.format = radium::llm::FX_INSTRUMENT_PARAM_UNKNOWN; break;
+          }
+
+          char display_value[256] = {0};
+          PLUGIN_get_display_value_string(plugin, effect_num, display_value, sizeof(display_value));
+          param.current_display = QString::fromUtf8(display_value).simplified().left(128);
+
+          // A plugin type that forgot a case for one of its effects returns an
+          // empty or "?" display text instead of raising an assertion (see
+          // Sampler_plugin.cpp). Note it once in the log, where the developer
+          // will see it, instead of showing a dialog to the user.
+          if (param.current_display.isEmpty() || param.current_display == "?"
+              || param.name.endsWith("(error)") || param.name.contains("(Error)")){
+            if (undisplayable_control_numbers.size() < 8)
+              undisplayable_control_numbers.append(QString::number(effect_num));
+          }
+
+          context.params.append(param);
+        }
+
+        return context;
+      };
+
+      // Available effect plugins (plugins with both audio inputs and outputs
+      // that are not instruments). The LLM picks one of these when the user
+      // asks for an effect the system effects cannot make (e.g. wah,
+      // distortion or delay); the host creates it and inserts it into the
+      // signal path.
+      auto read_plugin_catalog = []() -> QVector<radium::llm::FxPlugin>
+      {
+        QVector<radium::llm::FxPlugin> plugins;
+        QSet<QString> seen;
+
+        // 1. Plugin types that are already registered directly. This covers
+        // built-in effects, LADSPA and compiled-in Faust effects, plus
+        // container children that have already been populated.
+        const int num_types = PR_get_num_plugin_types();
+        for (int i = 0; i < num_types; i++){
+          SoundPluginType *type = PR_get_plugin_type(i);
+          if (!is_insertable_effect_type(type))
+            continue;
+
+          const QString type_name = QString::fromUtf8(type->type_name);
+          const QString name = QString::fromUtf8(type->name);
+
+          // These are development instruments. They are created by the
+          // dedicated create_faust flow instead of being listed as effects.
+          if (type_name == "Faust Dev" || type_name == "Faust Dev 2")
+            continue;
+
+          const QString container_name = type->container == NULL
+                                       ? QString()
+                                       : QString::fromUtf8(type->container->name);
+          add_catalog_plugin(plugins, seen, type_name, name, container_name);
+        }
+
+        // 2. Container children (VST/VST3/AU/LV2) from the plugin registry
+        // cache. These are normally not in g_plugin_types until the user has
+        // opened the container's menu or loaded a song using one of them.
+        // The cache store has the name, type, container and audio channel
+        // counts, so we can list them without instantiating every plugin.
+        const dynvec_t registry = getSoundPluginRegistry(false);
+        for (int i = 0; i < registry.num_elements; i++){
+          const dyn_t &entry = registry.elements[i];
+          if (entry.type != HASH_TYPE || entry.hash == NULL)
+            continue;
+
+          hash_t *hash = entry.hash;
+
+          const char *entry_type = HASH_get_chars(hash, ":type");
+          if (entry_type == NULL || strcmp(entry_type, "NORMAL") != 0)
+            continue;
+
+          const char *container_name = HASH_get_chars(hash, ":container-name");
+          if (container_name == NULL || container_name[0] == 0)
+            continue; // Directly registered plugins were handled above.
+
+          const char *type_name = HASH_get_chars(hash, ":type-name");
+          const char *name = HASH_get_chars(hash, ":name");
+          if (type_name == NULL || name == NULL || name[0] == 0)
+            continue;
+
+          const QString qtype_name = QString::fromUtf8(type_name);
+          const QString qname = QString::fromUtf8(name);
+
+          if (is_excluded_effect_type(qtype_name, qname))
+            continue;
+
+          const int64_t num_inputs = HASH_has_key(hash, ":num-inputs") ? HASH_get_int(hash, ":num-inputs") : -1;
+          const int64_t num_outputs = HASH_has_key(hash, ":num-outputs") ? HASH_get_int(hash, ":num-outputs") : -1;
+          if (num_inputs <= 0 || num_outputs <= 0)
+            continue;
+
+          const char *category = HASH_get_chars(hash, ":category");
+          if (category != NULL && is_instrument_category(category))
+            continue;
+
+          add_catalog_plugin(plugins, seen, qtype_name, qname, QString::fromUtf8(container_name));
+        }
+
+        return plugins;
+      };
+
+      // Effect plugins currently inserted after this instrument, for the
+      // remove_plugins part of the prompt.
+      auto read_inserted_plugins = [this]() -> QVector<radium::llm::FxPlugin>
+      {
+        return get_inserted_effect_plugin_catalog(_patch.data());
+      };
+
+      auto apply_changes = [this, read_catalog](QVector<radium::llm::FxChange> &changes,
+                                                QVector<radium::llm::FxInstrumentChange> &instrument_changes) -> bool
+      {
+        struct Patch *patch = _patch.data();
+        if (patch == NULL)
+          return false;
+
+        SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+        if (plugin == NULL || plugin->type == NULL)
+          return false;
+
+        for (const radium::llm::FxInstrumentChange &change : instrument_changes){
+          if (change.type_name != QString::fromUtf8(plugin->type->type_name)
+              || change.plugin_name != QString::fromUtf8(plugin->type->name)
+              || change.plugin_version != plugin->type->version
+              || change.effect_num < 0 || change.effect_num >= plugin->type->num_effects)
+            return false;
+
+          const char *current_name = PLUGIN_get_effect_name(plugin, change.effect_num);
+          if (current_name == NULL || change.name != QString::fromUtf8(current_name))
+            return false;
+
+          if (change.value_is_native){
+            const float current_native = PLUGIN_get_effect_value2(plugin, change.effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_NATIVE);
+            if (!std::isfinite(current_native) || std::fabs(current_native - change.old_value_native) > 0.0001f)
+              return false;
+          }else{
+            const float current_scaled = PLUGIN_get_effect_value2(plugin, change.effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_SCALED);
+            if (!std::isfinite(current_scaled) || std::fabs(current_scaled - change.old_value_scaled) > 0.001f)
+              return false;
+          }
+        }
+
+        // Catalog lookups used below.
+        QSet<QString> gain_db_names;
+        QSet<QString> catalog_names;
+        for (const radium::llm::FxParam &param : radium::llm::fx_catalog()){
+          catalog_names.insert(param.name.toLower());
+          if (param.is_gain_db)
+            gain_db_names.insert(param.name.toLower());
+        }
+
+        const QString mute_name = QString("System Volume On/Off");
+        const QString bypass_name = QString("System Effects On/Off");
+        const QString solo_name = QString("System Solo On/Off");
+
+        auto is_mixer_button = [&mute_name, &bypass_name, &solo_name](const QString &name){
+          return name == mute_name || name == bypass_name || name == solo_name;
+        };
+
+        // The mixer strip's output fader is drawn in the mixer, so changing it
+        // must repaint the strip. Unlike the buttons above it is a normal
+        // sound-shaping change (it must not suppress the bypass auto-enable).
+        auto is_mixer_strip_value = [](const QString &name){
+          return name == "System Volume";
+        };
+
+        // Make sure changes are audible: enable the bands that are being
+        // changed, and switch the bypass back on if it is off - but only when
+        // the reply makes sound-shaping changes and does not change the
+        // bypass itself. (These extra changes are appended to 'changes', so
+        // the status summary shows them too.)
+        {
+          const QVector<radium::llm::FxParamState> states = read_catalog();
+
+          for (const radium::llm::FxChange &change : radium::llm::fx_band_enable_changes(states, changes))
+            changes.append(change);
+
+          bool changes_an_effect = false;
+          bool changes_the_bypass = false;
+          for (const radium::llm::FxChange &change : changes){
+            if (change.name == bypass_name)
+              changes_the_bypass = true;
+            else if (!is_mixer_button(change.name))
+              changes_an_effect = true;
+          }
+
+          if (!changes_the_bypass && changes_an_effect
+              && PLUGIN_get_effect_from_name(plugin, "System Effects On/Off", VALUE_FROM_STORAGE, EFFECT_FORMAT_NATIVE) < 0.5f)
+            changes.append(radium::llm::FxChange{bypass_name, 1.0f});
+        }
+
+        // A bus send only has an audible effect when the matching mixer send
+        // connection is enabled. Enable it (via the same path as the bus
+        // on/off checkbox) when a send level is changed while it is off. The
+        // connection gets its own undo entry; it is added before the effects
+        // undo below, so the first undo reverts the effect values and the
+        // second the connection.
+        {
+          const Buses buses = MIXER_get_buses();
+
+          auto bus_for_send_name = [&buses](const QString &name) -> SoundProducer*{
+            if (name == "System Reverb") return buses.bus1;
+            if (name == "System Chorus") return buses.bus2;
+            if (name == "System Aux 1") return buses.bus3;
+            if (name == "System Aux 2") return buses.bus4;
+            if (name == "System Aux 3") return buses.bus5;
+            return NULL;
+          };
+
+          QVector<radium::llm::FxChange> connection_extras;
+
+          for (const radium::llm::FxChange &change : changes){
+            SoundProducer *bus = bus_for_send_name(change.name);
+            if (bus == NULL || change.value <= -39.999f) // -40 dB = no send; no need to connect then.
+              continue;
+
+            struct Patch *bus_patch = const_cast<Patch*>(SP_get_plugin(bus)->patch);
+            if (bus_patch == NULL)
+              continue;
+
+            if (!MW_are_connected(patch, bus_patch)){
+              set_bus_value(bus, true);
+              connection_extras.append(radium::llm::FxChange{change.name + QString(" On/Off"), 1.0f});
+            }
+          }
+
+          for (const radium::llm::FxChange &change : connection_extras)
+            changes.append(change);
+        }
+
+        // Snapshot the complete effect state when plugin-specific controls
+        // are part of the batch; otherwise system effects alone are enough.
+        // ScopedUndo in apply_reply groups this together with any graph edits.
+        if (instrument_changes.isEmpty())
+          ADD_UNDO(OnlySystemEffects(patch, AE_NO_FLAGS));
+        else
+          ADD_UNDO(AudioEffect_CurrPos(patch, -1, AE_NO_FLAGS));
+
+        // Apply the changes. Bus sends are linear gains natively, but the
+        // catalog (and the LLM) works in dB; convert those back first.
+        // Changes whose names are not in the catalog (the summary-only
+        // On/Off entries added above) are not real effects and are skipped.
+        bool changed_mixer_button = false;
+
+        for (const radium::llm::FxChange &change : changes){
+          if (!catalog_names.contains(change.name.toLower()))
+            continue; // Summary-only pseudo entries (bus send connections).
+
+          if (is_mixer_button(change.name) || is_mixer_strip_value(change.name))
+            changed_mixer_button = true;
+
+          const float native_value = gain_db_names.contains(change.name.toLower())
+                                     ? db2gain(change.value)
+                                     : change.value;
+          PLUGIN_set_effect_from_name(plugin, change.name.toUtf8().constData(), native_value, EFFECT_FORMAT_NATIVE);
+        }
+
+        for (const radium::llm::FxInstrumentChange &change : instrument_changes)
+          PLUGIN_set_effect_value(plugin, -1, change.effect_num,
+                                  change.value_is_native ? change.value_native : change.value_scaled,
+                                  STORE_VALUE, FX_single,
+                                  change.value_is_native ? EFFECT_FORMAT_NATIVE : EFFECT_FORMAT_SCALED);
+
+        GFX_update_instrument_widget(patch);
+
+        // The plugin reports the new value texts now. Read the ones the
+        // summary could not compute: a clamped control has no known display
+        // scale, so its text cannot be interpolated from the old one (see
+        // FxInstrumentParamState::is_clamped). Reading it back makes the
+        // summary say "Release 0 ms -> 40 ms" instead of "0% -> 2%".
+        for (radium::llm::FxInstrumentChange &change : instrument_changes){
+          if (change.value_is_native || change.old_display.isEmpty() || !change.new_display.isEmpty())
+            continue;
+
+          char display_value[256] = {0};
+          PLUGIN_get_display_value_string(plugin, change.effect_num, display_value, sizeof(display_value));
+          const QString new_display = radium::llm::fx_display_text_value(QString::fromUtf8(display_value));
+          if (!new_display.isEmpty() && new_display != change.old_display)
+            change.new_display = new_display;
+        }
+
+        // Update the mixer strip immediately when the mute/bypass/solo
+        // buttons changed.
+        if (changed_mixer_button)
+          CHIP_update(plugin);
+
+        return true;
+      };
+
+      // Creates/configures/removes modulators (LFOs) for effect parameters.
+      // Uses the API functions, which add their own undo entries (creating
+      // the modulator patch and adding/removing the target).
+      auto apply_modulations = [this](const QVector<radium::llm::FxModulation> &modulations) -> bool
+      {
+        struct Patch *patch = _patch.data();
+        if (patch == NULL)
+          return false;
+
+        SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+        if (plugin == NULL)
+          return false;
+
+        auto set_modulator_parameters = [](instrument_t modulator_instrument_id, const radium::llm::FxModulation &modulation, bool use_defaults)
+        {
+          const QString type = modulation.type.isEmpty() ? QString("sine") : modulation.type;
+          int type_index = radium::llm::fx_modulator_type_index(type);
+          if (type_index < 0)
+            type_index = 0;
+
+          if (!modulation.type.isEmpty() || use_defaults)
+            setNativeInstrumentEffect(modulator_instrument_id, "Type", (float)type_index);
+          if (modulation.tempo_numerator > 0 || use_defaults)
+            setNativeInstrumentEffect(modulator_instrument_id, "Tempo multiplier", (float)(modulation.tempo_numerator > 0 ? modulation.tempo_numerator : 1));
+          if (modulation.tempo_denominator > 0 || use_defaults)
+            setNativeInstrumentEffect(modulator_instrument_id, "Tempo divisor", (float)(modulation.tempo_denominator > 0 ? modulation.tempo_denominator : 2));
+          if (modulation.min_scaled >= 0.0f || use_defaults)
+            setNativeInstrumentEffect(modulator_instrument_id, "Lower bound", modulation.min_scaled >= 0.0f ? modulation.min_scaled : 0.0f);
+          if (modulation.max_scaled >= 0.0f || use_defaults)
+            setNativeInstrumentEffect(modulator_instrument_id, "Upper bound", modulation.max_scaled >= 0.0f ? modulation.max_scaled : 1.0f);
+        };
+
+        for (const radium::llm::FxModulation &modulation : modulations){
+          const QByteArray effect_name = modulation.effect.toUtf8();
+
+          if (modulation.action == radium::llm::FxModulation::REMOVE){
+            const int effect_num = PLUGIN_get_effect_num_from_name(plugin, effect_name.constData());
+            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(patch, effect_num) : NULL;
+
+            removeModulator(patch->id, effect_name.constData());
+
+            // Delete the modulator instrument if nothing uses it anymore.
+            // (LLM-path only; the UI's "Remove modulator" deliberately leaves
+            // the instrument so it can be re-assigned.)
+            if (modulator_patch != NULL && MODULATOR_get_modulator_targets(modulator_patch->id).num_elements == 0)
+              deleteInstrument(modulator_patch->id);
+
+            continue;
+          }
+
+          if (modulation.action == radium::llm::FxModulation::REPLACE){
+            const int effect_num = PLUGIN_get_effect_num_from_name(plugin, effect_name.constData());
+            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(patch, effect_num) : NULL;
+
+            if (modulator_patch != NULL){
+              set_modulator_parameters(modulator_patch->id, modulation, false);
+              continue;
+            }
+
+            // No existing modulator (should not normally happen); fall
+            // through and add a new one.
+          }
+
+          instrument_t modulator_id = createModulator();
+          if (!isLegalInstrument(modulator_id))
+            return false;
+
+          set_modulator_parameters(modulator_id, modulation, true);
+          addModulator(patch->id, effect_name.constData(), modulator_id);
+        }
+
+        return true;
+      };
+
+      // Creates the requested effect plugins and inserts them, in order,
+      // directly after this instrument. The instrument (and any previously
+      // inserted plugin) is disconnected from its old destinations, connected
+      // to the new plugin, and the new plugin is connected to those same
+      // destinations. This keeps the instrument's existing routing (including
+      // its bus sends) but processes it through the new plugin.
+      auto apply_plugins = [this](const QVector<radium::llm::FxPlugin> &plugins) -> bool
+      {
+        struct Patch *insert_after = _patch.data();
+        if (insert_after == NULL)
+          return false;
+        if (plugins.isEmpty())
+          return true;
+
+        for (const radium::llm::FxPlugin &request : plugins){
+          double x,y;
+          MW_set_autopos(&x, &y);
+
+          instrument_t new_id;
+
+          if (request.container_name.isEmpty()){
+            new_id = createAudioInstrument(request.type_name.toUtf8().constData(),
+                                           request.name.toUtf8().constData(),
+                                           NULL, x, y, false, true);
+          } else {
+            // VST/VST3/AU/LV2 plugins live in containers that might not have
+            // been populated yet. The description path populates the
+            // container on demand and then creates the plugin.
+            const char *description = getAudioInstrumentDescription(request.container_name.toUtf8().constData(),
+                                                                    request.type_name.toUtf8().constData(),
+                                                                    request.name.toUtf8().constData());
+            new_id = createAudioInstrumentFromDescription(description, NULL, x, y, false, true);
+          }
+
+          if (!isLegalInstrument(new_id))
+            return false;
+
+          struct Patch *new_patch = PATCH_get_from_id(new_id);
+          if (new_patch == NULL)
+            return false;
+
+          SoundPlugin *new_plugin = (SoundPlugin*)new_patch->patchdata;
+          if (new_plugin == NULL)
+            return false;
+
+          if (insert_effect_patch_after(insert_after, new_patch) == NULL)
+            return false;
+
+          insert_after = new_patch;
+          _last_created_effect_id = new_id;
+        }
+
+        // The mixer strip embedded in this instrument widget shows the
+        // instrument's output path, so it now includes the inserted plugin
+        // and its controls. Show it if the user has not already enabled it.
+        show_mixer_strip_for_inserted_plugin();
+
+        return true;
+      };
+
+      // Removes effect plugins that are part of this instrument's insert
+      // chain. The plugin is bypassed first (its sources are connected to its
+      // destinations), so removing it does not break the signal path, and is
+      // then deleted as one undo entry together with the rest of the reply.
+      auto apply_remove_plugins = [this](const QVector<radium::llm::FxPlugin> &plugins) -> bool
+      {
+        if (plugins.isEmpty())
+          return true;
+
+        struct Patch *source_patch = _patch.data();
+        if (source_patch == NULL)
+          return false;
+
+        const QVector<InsertedEffectPlugin> inserted = find_inserted_effect_plugins(source_patch);
+
+        QVector<instrument_t> instrument_ids;
+        for (const radium::llm::FxPlugin &request : plugins){
+          for (const InsertedEffectPlugin &entry : inserted){
+            if (radium::llm::fx_plugin_matches(request, entry.fx)
+                && !instrument_ids.contains(entry.instrument_id))
+              instrument_ids.append(entry.instrument_id);
+          }
+        }
+
+        for (instrument_t instrument_id : instrument_ids){
+          struct Patch *patch = PATCH_get_from_id(instrument_id);
+          if (patch == NULL)
+            continue;
+
+          SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+          if (plugin == NULL)
+            continue;
+
+          // Never remove the main pipe, buses or other permanent patches.
+          if (AUDIO_is_permanent_patch(patch))
+            continue;
+
+          QVector<struct Patch*> sources;
+          QVector<struct Patch*> destinations;
+
+          const int num_in_connections = CHIP_get_num_in_connections(patch);
+          for (int i = 0; i < num_in_connections; i++){
+            struct Patch *source = CHIP_get_source(patch, i);
+            if (source != NULL)
+              sources.append(source);
+          }
+
+          const int num_out_connections = CHIP_get_num_out_connections(patch);
+          for (int i = 0; i < num_out_connections; i++){
+            struct Patch *dest = CHIP_get_dest(patch, i);
+            if (dest != NULL)
+              destinations.append(dest);
+          }
+
+          ADD_UNDO(MixerConnections_CurrPos());
+
+          // Bypass the plugin.
+          for (struct Patch *source : sources){
+            for (struct Patch *dest : destinations){
+              if (!MW_are_connected(source, dest))
+                MW_connect(source, dest, ConnectionType::IS_SEND);
+            }
+          }
+
+          for (struct Patch *source : sources)
+            MW_disconnect(source, patch);
+          for (struct Patch *dest : destinations)
+            MW_disconnect(patch, dest);
+
+          deleteInstrument(instrument_id);
+        }
+
+        return true;
+      };
+
+      // Applies the whole reply (effect value changes, modulation actions and
+      // plugin insertions/removals) as ONE undo entry: radium::ScopedUndo
+      // keeps all the nested ADD_UNDO calls (patch creation, chip positions,
+      // effect values, mixer connections) inside a single undo record.
+      auto apply_reply = [read_catalog, apply_changes, apply_modulations, apply_plugins, apply_remove_plugins](QVector<radium::llm::FxChange> &changes,
+                                                                                                                QVector<radium::llm::FxInstrumentChange> &instrument_changes,
+                                                                                                                const QVector<radium::llm::FxModulation> &modulations,
+                                                                                                                const QVector<radium::llm::FxPlugin> &add_plugins,
+                                                                                                                const QVector<radium::llm::FxPlugin> &remove_plugins) -> bool
+      {
+        radium::ScopedUndo scoped_undo;
+
+        // Remove first, so a reply can replace an effect plugin by removing
+        // the old one and adding the new one.
+        if (!remove_plugins.isEmpty() && !apply_remove_plugins(remove_plugins))
+          return false;
+
+        // A modulated effect must be enabled to be audible (e.g. the
+        // highpass filter, or 'System Pitch type' for the pitch shifter).
+        {
+          QVector<radium::llm::FxChange> modulation_targets;
+          for (const radium::llm::FxModulation &modulation : modulations)
+            if (modulation.action != radium::llm::FxModulation::REMOVE)
+              modulation_targets.append(radium::llm::FxChange{modulation.effect, 0.0f});
+
+          if (!modulation_targets.isEmpty()){
+            const QVector<radium::llm::FxParamState> states = read_catalog();
+            for (const radium::llm::FxChange &enable : radium::llm::fx_band_enable_changes(states, modulation_targets))
+              changes.append(enable);
+          }
+        }
+
+        if ((!changes.isEmpty() || !instrument_changes.isEmpty()) && !apply_changes(changes, instrument_changes))
+          return false;
+
+        if (!modulations.isEmpty() && !apply_modulations(modulations))
+          return false;
+
+        if (!add_plugins.isEmpty() && !apply_plugins(add_plugins))
+          return false;
+
+        return true;
+      };
+
+      // Asks in the LLM terminal whether to create a Faust Dev 2 effect, and
+      // starts the existing Faust Dev 2 LLM generation flow on the new
+      // instrument if the user accepts. The question and its Yes/No buttons
+      // belong to the conversation, so no modal dialog opens and keyboard
+      // focus stays where it is.
+      auto create_faust_effect = [this](const QString &description, const QString &requested_name) -> bool
+      {
+        if (_patch.data() == NULL || _fx_tune_widget == NULL)
+          return false;
+
+        const QString instrument_name = radium::llm::fx_make_faust_instrument_name(requested_name.isEmpty() ? description : requested_name);
+
+        auto start_creation = [this, description, instrument_name]() -> bool
+        {
+          struct Patch *source_patch = _patch.data();
+          if (source_patch == NULL)
+            return false;
+
+          radium::ScopedUndo scoped_undo;
+
+          double x,y;
+          MW_set_autopos(&x, &y);
+
+          instrument_t new_id = createAudioInstrument("Faust Dev 2", "Faust Dev 2", instrument_name.toUtf8().constData(), x, y, false, true);
+          if (!isLegalInstrument(new_id))
+            return false;
+
+          struct Patch *new_patch = PATCH_get_from_id(new_id);
+          if (new_patch == NULL)
+            return false;
+
+#if defined(WITH_FAUST_DEV) && defined(WITH_FAUST_DEV2)
+          {
+            // Start with an inaudible/neutral passthrough until the LLM has
+            // generated the real effect. This avoids briefly inserting the
+            // default Faust synth into the signal path.
+            SoundPlugin *new_plugin = (SoundPlugin*)new_patch->patchdata;
+            if (new_plugin != NULL){
+              FAUST2_set_code(new_plugin, QString("process = _,_;\n"));
+              FAUST2_start_compilation(new_plugin);
+            }
+          }
+#endif
+
+          if (insert_effect_patch_after(source_patch, new_patch) == NULL)
+            return false;
+
+          // The new effect is now in this instrument's output path, so show
+          // the embedded mixer strip (unless it is already visible).
+          show_mixer_strip_for_inserted_plugin();
+
+          _last_created_effect_id = new_id;
+          if (_fx_tune_widget != NULL)
+            _fx_tune_widget->note_instrument_created(instrument_name);
+
+#if defined(WITH_FAUST_DEV) && defined(WITH_FAUST_DEV2)
+          if (!FAUSTWIDGET_generate_effect(new_id, description)){
+            if (_fx_tune_widget != NULL)
+              _fx_tune_widget->add_terminal_status("Could not start the Faust Dev 2 generation.");
+            return false;
+          }
+
+          if (_fx_tune_widget != NULL)
+            _fx_tune_widget->add_terminal_status(QString("Creating a Faust Dev 2 effect for \"%1\".").arg(description));
+#else
+          if (_fx_tune_widget != NULL)
+            _fx_tune_widget->add_terminal_status("Faust Dev 2 is not available in this build.");
+          return false;
+#endif
+
+          return true;
+        };
+
+        // Make the terminal visible, so the question cannot be missed when it
+        // was hidden while the request was running.
+        if (!_fx_tune_widget->isVisible() && _llm_checkbox != NULL)
+          _llm_checkbox->setChecked(true);
+
+        const QString question = radium::llm::fx_faust_confirmation_question(instrument_name);
+
+        if (!_fx_tune_widget->ask_confirmation(question, [this, start_creation](bool yes){
+              if (yes && !start_creation() && _fx_tune_widget != NULL)
+                _fx_tune_widget->add_terminal_status("Could not create the Faust Dev 2 effect.");
+            }))
+          return false;
+
+        return true;
+      };
+
+      // Switches to an existing audio instrument (and brings its instrument
+      // widget to the front). Used for "switch to that instrument", for
+      // example after the LLM created a Faust effect in a non-current tab.
+      auto switch_to_instrument = [this](const QString &name) -> bool
+      {
+        const QString wanted = name.trimmed();
+        if (wanted.isEmpty())
+          return false;
+
+        const QString wanted_key = radium::llm::fx_normalize_plugin_key(wanted);
+        struct Patch *current_patch = _patch.data();
+        struct Patch *found = NULL;
+
+        for (int i = 0 ; i < getNumAudioInstruments() ; i++){
+          struct Patch *patch = PATCH_get_from_id(getAudioInstrumentId(i));
+          if (patch == NULL || patch->name == NULL)
+            continue;
+
+          if (radium::llm::fx_normalize_plugin_key(QString::fromUtf8(patch->name)) == wanted_key){
+            found = patch;
+            break;
+          }
+        }
+
+        // "go back to the previous instrument" / "last": the widget of the
+        // current instrument has its own (fresh) LLM history, so the name of
+        // the instrument the user came from is kept in a process-wide record
+        // filled in below.
+        const bool wants_previous = wanted_key == "previous" || wanted_key == "previousinstrument"
+          || wanted_key == "back" || wanted_key == "goback" || wanted_key == "last"
+          || wanted_key == "lastinstrument" || wanted_key == "theonebefore";
+        if (found == NULL && wants_previous){
+          const QString previous = radium::llm::fx_previous_instrument_name();
+          if (!previous.isEmpty()){
+            const QString previous_key = radium::llm::fx_normalize_plugin_key(previous);
+            for (int i = 0 ; i < getNumAudioInstruments() ; i++){
+              struct Patch *patch = PATCH_get_from_id(getAudioInstrumentId(i));
+              if (patch == NULL || patch->name == NULL)
+                continue;
+              if (radium::llm::fx_normalize_plugin_key(QString::fromUtf8(patch->name)) == previous_key){
+                found = patch;
+                break;
+              }
+            }
+          }
+        }
+
+        if (found == NULL && isLegalInstrument(_last_created_effect_id)){
+          const bool generic = wanted_key == "that" || wanted_key == "thatinstrument"
+            || wanted_key == "thateffect" || wanted_key == "thatone" || wanted_key == "it"
+            || wanted_key == "theinstrument" || wanted_key == "theeffect"
+            || wanted_key == "newinstrument" || wanted_key == "neweffect"
+            || wanted_key == "createdinstrument" || wanted_key == "createdeffect"
+            || wanted_key == "faustinstrument" || wanted_key == "fausteffect"
+            || wanted_key == "instrument" || wanted_key == "effect";
+          if (generic)
+            found = PATCH_get_from_id(_last_created_effect_id);
+        }
+
+        if (found == NULL)
+          return false;
+
+        if (found == current_patch)
+          return true;
+
+        // Remember where we came from, so the new instrument's terminal can
+        // answer "go back" (and the model can name the instrument).
+        if (current_patch != NULL && current_patch->name != NULL)
+          radium::llm::fx_previous_instrument_name() = QString::fromUtf8(current_patch->name);
+
+        setCurrentInstrument(found->id, true, false);
+        return true;
+      };
+
+      _fx_tune_widget = new LLM_fx_tune_widget(this, read_catalog, read_instrument_context, read_plugin_catalog, read_inserted_plugins, apply_reply, create_faust_effect, switch_to_instrument);
+
+      // Sound measurements are captured only while this instrument's tuning
+      // terminal is on screen (and, because the terminal belongs to one patch,
+      // only for that instrument). Nothing is captured otherwise.
+      _fx_tune_widget->measurement_active_callback = [this](bool active){
+        struct Patch *patch = _patch.data();
+        SoundPlugin *plugin = patch != NULL ? (SoundPlugin*)patch->patchdata : NULL;
+        if (plugin == NULL){
+          MEASUREMENTS_clear_target();
+          return;
+        }
+
+        if (active)
+          MEASUREMENTS_set_target(SP_get_sound_producer(plugin), plugin);
+        else
+          MEASUREMENTS_clear_target();
+
+        if (getenv("RADIUM_DEBUG_MEASUREMENTS") != NULL)
+          printf("measurements: host: tuner %s for patch=%p plugin=%p\n",
+                 active ? "shown, capturing" : "hidden, capture stopped", (void*)patch, (void*)plugin);
+      };
+      gridLayout_3->addWidget(_fx_tune_widget, 1, 0);
+
+      // Always give extra height to the scroll area, not the LLM terminal.
+      // Otherwise a height adjustment can be partly consumed by the terminal
+      // row and leave the scroll bar visible.
+      _fx_tune_widget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+      gridLayout_3->setRowStretch(0, 1);
+      gridLayout_3->setRowStretch(1, 0);
+
+      // Checkbox below the instrument-selection button in the patch section
+      // header, which shows/hides the LLM effect tuning terminal. The terminal
+      // starts hidden so it does not take up space unless it is used.
+      _llm_checkbox = new MyQCheckBox("ai-sparkles-yellow.svg", patchSectionWidget);
+      _llm_checkbox->setToolTip("Show the LLM effect tuning terminal.\nRight-click to configure keybinding.");
+      _llm_checkbox->_hovered_callback = [](bool hovered){
+        GFX_SetStatusBar(hovered ? "Show AI assistant" : "");
+      };
+      {
+        const QFontMetrics fm(QApplication::font());
+        const int button_size = fm.height() * 4 / 3;
+        _llm_checkbox->setFixedSize(button_size, button_size);
+      }
+      patchSectionLayout->addWidget(_llm_checkbox);
+      _llm_checkbox->set_attention_icon_sequence(QStringList()
+                                                 << "ai-sparkles-yellow-1.svg"
+                                                 << "ai-sparkles-yellow.svg"
+                                                 << "ai-sparkles-yellow-3.svg"
+                                                 << "ai-sparkles-yellow.svg");
+      _llm_checkbox->setChecked(false);
+      _llm_checkbox->set_attention(should_animate_llm_checkbox());
+      _fx_tune_widget->setVisible(false);
+      _llm_checkbox->_show_popup_menu = [](){
+        S7CALL2(void_void, "FROM_C-show-llm-fx-tune-popup-menu");
+      };
+      QObject::connect(_llm_checkbox, &QCheckBox::toggled, [this](bool visible){
+        if (visible){
+          if (!SETTINGS_read_bool("llm_assistant_has_been_opened", false)){
+            SETTINGS_write_bool("llm_assistant_has_been_opened", true);
+          } else if (!SETTINGS_read_bool("llm_assistant_opened_twice", false)){
+            SETTINGS_write_bool("llm_assistant_opened_twice", true);
+            GFX_update_all_instrument_widgets();
+          }
+        }
+
+        // Yellow sparkles are easier to notice in the unpressed state; use
+        // the white icon when selected, where the background is light/green.
+        _llm_checkbox->setText(visible ? "ai-sparkles.svg" : "ai-sparkles-yellow.svg");
+        _llm_checkbox->set_attention(!visible && should_animate_llm_checkbox());
+
+        if (_fx_tune_widget == NULL)
+          return;
+
+        // The terminal is a fixed-height row below the scroll area, so
+        // showing it raises the height needed by the instrument widget by
+        // exactly the terminal height, and hiding it lowers it by the same
+        // amount. Measure it before changing its visibility.
+        const bool terminal_was_visible = _fx_tune_widget->isVisible();
+        const int old_height = height();
+        const int terminal_height = terminal_was_visible
+                                      ? (_fx_tune_widget->height() > 0 ? _fx_tune_widget->height()
+                                                                      : _fx_tune_widget->sizeHint().height())
+                                      : _fx_tune_widget->sizeHint().height();
+
+        // Grow the minimum height before showing the terminal. Otherwise the
+        // parent is resized after the terminal has already been painted, which
+        // can clip (and briefly hide) the prompt row while the layout catches
+        // up.
+        if (visible && !terminal_was_visible && isVisible()
+            && _size_type == SIZETYPE_NORMAL && !instrumentInMixer()) {
+          setMinimumHeight(std::max(minimumHeight(), old_height) + terminal_height);
+        }
+
+        _fx_tune_widget->setVisible(visible);
+
+        // When hiding the LLM prompt, shrink the instrument widget without
+        // changing its size type. Subtract the terminal height from the
+        // current height right away. Dropping the minimum height to a small
+        // value and letting the periodic auto-fit restore it makes the widget
+        // first become too low and then grow a little on a later timer tick.
+        if (!visible) {
+          setMinimumHeight(std::max(10, old_height - (terminal_was_visible ? terminal_height : 0)));
+          // The automatic minimum-height adjustment may have counted the
+          // terminal when deciding how large the instrument widget must be.
+          // Let it start over, so the minimum height can fall back to what the
+          // remaining controls need instead of keeping the terminal's height.
+          number_of_minheight_incs = 0;
+          time_of_last_minheight_inc.restart();
+          updateGeometry();
+          S7CALL2(void_void,"FROM_C-minimize-lowertab");
+        }
+      });
+    }
+
+
     // Adjust output widget widths
     {
       QFontMetrics fm(QApplication::font());
@@ -428,6 +1769,8 @@ public:
     close_mixer_strip();
     _comp_widget->prepare_for_deletion();
     _plugin_widget->prepare_for_deletion();
+    if (_fx_tune_widget != NULL)
+      _fx_tune_widget->prepare_for_deletion();
   }
 
   ~Audio_instrument_widget(){
@@ -752,6 +2095,15 @@ public:
     setMinimumHeight(new_minimum_height);
     time_of_last_minheight_inc.restart();
     number_of_minheight_incs++;
+  }
+
+  // Polls background LLM work for an instrument page whose plugin widget is
+  // not currently visible. A newly created Faust Dev 2 effect lives in a
+  // non-current instrument tab, so its compile result (and automatic fix)
+  // would otherwise wait until the user opens that tab.
+  void process_background_llm(void){
+    if (_plugin_widget != NULL && !_plugin_widget->isVisible())
+      _plugin_widget->process_background_llm();
   }
 
   void calledRegularlyByParent(void){
@@ -1173,6 +2525,14 @@ public:
 
     _comp_widget->update_gui();
 
+    if (_llm_checkbox != NULL){
+      const bool animate_llm_sparkles = should_animate_llm_checkbox();
+      if (!animate_llm_sparkles && !_llm_checkbox->isChecked()
+          && _llm_checkbox->text() != "ai-sparkles-yellow.svg")
+        _llm_checkbox->setText("ai-sparkles-yellow.svg");
+      _llm_checkbox->set_attention(!_llm_checkbox->isChecked() && animate_llm_sparkles);
+    }
+
     show_patch->setChecked(plugin->show_patch_gui);
     show_browser->setChecked(plugin->show_browser_gui);
     show_controls->setChecked(plugin->show_controls_gui);
@@ -1300,6 +2660,16 @@ private:
     }
   }
 
+  // Shows the mixer strip embedded in this instrument widget, so the path
+  // controls for a newly inserted effect plugin are immediately available.
+  void show_mixer_strip_for_inserted_plugin(void){
+    SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
+    if (plugin == NULL || plugin->show_mixer_strip_gui || show_mixer_strip == NULL)
+      return;
+
+    show_mixer_strip->setChecked(true);
+  }
+
   void update_mixer_strip(bool should_be_visible){
     if (should_be_visible){
       if (_mixerstrip_guinum < 0 || !gui_isOpen(_mixerstrip_guinum)){
@@ -1393,19 +2763,19 @@ private:
     {
       QHBoxLayout *header_layout = _plugin_widget->horizontalLayout_2;
 
-      // Move the instrument selection button (normally placed in the patch
-      // section header) to the left edge of the plugin widget header, since
-      // the patch section is hidden in Half/Full mode. Use a fixed index so
-      // the order is idempotent when switching directly between Half and
-      // Full mode.
+      // Move the instrument selection button and name widget to the left
+      // edge of the plugin widget header, since the patch section is hidden
+      // in Half/Full mode. Use fixed indices so the order is idempotent when
+      // switching directly between Half and Full mode.
       header_layout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
 
-      // The instrument name input widget is normally placed in the patch
-      // section header as well. Move it next to the selection button so that
-      // the instrument name can still be seen and edited in Half/Full mode.
       header_layout->insertWidget(1, _patch_widget->name_widget);
       _patch_widget->name_widget->show();
+
+      // Keep the LLM button available in Half/Full mode too.
+      header_layout->insertWidget(2, _llm_checkbox);
+      _llm_checkbox->show();
 
       // The plugin widget header is much wider than the patch section header,
       // so limit the name input to the width of 32 characters.
@@ -1462,9 +2832,12 @@ private:
     // outputs widget. (They become visible again when the outputs widget
     // was re-shown by the loop above.)
     {
-      // Move the instrument selection button back to the patch section header.
+      // Move the instrument selection and LLM buttons back to the patch
+      // section header.
       patchSectionLayout->insertWidget(0, _patch_widget->select_instrument);
       _patch_widget->select_instrument->show();
+      patchSectionLayout->addWidget(_llm_checkbox);
+      _llm_checkbox->show();
 
       // Move the instrument name input widget back to the patch section header.
       _patch_widget->horizontalLayout->insertWidget(
@@ -1565,6 +2938,18 @@ public:
       S7CALL2(void_void,"FROM_C-minimize-lowertab");
   }
 
+  QSize sizeHint(void) const override
+  {
+    // A page hidden inside the instruments QStackedWidget must not decide the
+    // size of the currently shown page. Its size hint still includes the LLM
+    // terminal if it was left open, which otherwise keeps the instrument
+    // widget at the previous instrument's height after switching instruments.
+    if (!isVisible())
+      return QSize(0, 0);
+
+    return QWidget::sizeHint();
+  }
+
   void hideEvent(QHideEvent * event) override
   {
     SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
@@ -1586,6 +2971,23 @@ public:
       _is_hiding = false;
       //show_small();  // If not, all instrument widgets will have large height.
     }
+
+    // A hidden tab page still contributes its minimum height when the lower
+    // tab widget computes its own minimum size (QStackedLayout includes all
+    // pages, not only the current one). calledRegularlyByParent() raises this
+    // widget's minimum height to fit its scroll area, and while the LLM
+    // terminal is visible that height is much larger. If it is kept, the
+    // hidden Instrument tab makes it impossible to minimize the lower tabs
+    // when another tab (for instance the Sequencer) is selected. Drop the
+    // minimum height while hidden and restore it in showEvent.
+    if (_size_type == SIZETYPE_NORMAL && _minimum_height_before_hidden < 0) {
+      _minimum_height_before_hidden = minimumHeight();
+      // 0 means "no explicit minimum height", which makes Qt fall back to
+      // the (large) minimumSizeHint, so use 1 instead.
+      setMinimumHeight(1);
+      number_of_minheight_incs = 0;
+      updateGeometry();
+    }
   }
   
   void showEvent(QShowEvent * event) override
@@ -1602,10 +3004,22 @@ public:
                                     ? _patch->widget_height_type
                                     : _size_type_before_hidden;
     
-    if (restore_type != SIZETYPE_NORMAL)
+    if (restore_type != SIZETYPE_NORMAL) {
       change_height(restore_type);
-    else if (!instrumentInMixer())
-      S7CALL2(void_void,"FROM_C-minimize-lowertab");
+      _minimum_height_before_hidden = -1;
+    } else {
+      if (_minimum_height_before_hidden >= 0) {
+        // Only restore if the height is still cleared. If it was changed
+        // while hidden (for instance by hiding the LLM terminal), that newer
+        // value is the correct one.
+        if (minimumHeight() <= 1)
+          setMinimumHeight(_minimum_height_before_hidden);
+        _minimum_height_before_hidden = -1;
+        updateGeometry();
+      }
+      if (!instrumentInMixer())
+        S7CALL2(void_void,"FROM_C-minimize-lowertab");
+    }
 
     // Start the height auto-fit immediately instead of waiting for the next
     // Instruments_widget timer tick. Defer it so the layout has been updated.
@@ -2126,6 +3540,15 @@ void AUDIOWIDGET_toggle_size_type(struct Patch *patch, SizeType type){
     w->_plugin_widget->max_checkbox->setChecked(!w->_plugin_widget->max_checkbox->isChecked());
 }
 
+void AUDIOWIDGET_toggle_llm_fx_tune(struct Patch *patch){
+  Audio_instrument_widget *w = get_audio_instrument_widget(patch);
+
+  if (w==NULL || w->_llm_checkbox==NULL)
+    return;
+
+  w->_llm_checkbox->setChecked(!w->_llm_checkbox->isChecked());
+}
+
 /*
 SizeType AUDIOWIDGET_get_size_type(struct Patch *patch){
   return get_audio_instrument_widget(patch)->_size_type;
@@ -2160,4 +3583,3 @@ void AUDIOWIDGET_show_small(struct Patch *patch){
   get_audio_instrument_widget(patch)->show_small();
 }
 #endif
-
