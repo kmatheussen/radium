@@ -304,12 +304,11 @@ public:
 
 	~LLM_fx_tune_widget()
 	{
-		if (measurement_active_callback)
-		  measurement_active_callback(false);
-		if (_confirmation_timer != NULL)
-			_confirmation_timer->stop();
-		set_confirmation_keyboard_focus(false);
-		_session.shutdown();
+		// prepare_for_deletion() is idempotent. Calling it here as well as from
+		// the owning instrument widget means the measurement callback is still
+		// notified if this widget is ever deleted on its own, while the
+		// callback is already cleared when the host deletes its children.
+		prepare_for_deletion();
 	}
 
 	// Called with true when the terminal becomes visible and with false when it
@@ -360,6 +359,10 @@ public:
 	{
 		if (measurement_active_callback)
 		  measurement_active_callback(false);
+		// Clear it after notifying the host. Otherwise the destructor would
+		// call it a second time, when the host's members (including its patch
+		// holder) have already been destroyed.
+		measurement_active_callback = nullptr;
 		if (_confirmation_timer != NULL)
 			_confirmation_timer->stop();
 		set_confirmation_keyboard_focus(false);

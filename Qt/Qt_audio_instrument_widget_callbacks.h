@@ -1580,6 +1580,17 @@ public:
       // terminal is on screen (and, because the terminal belongs to one patch,
       // only for that instrument). Nothing is captured otherwise.
       _fx_tune_widget->measurement_active_callback = [this](bool active){
+        // Turning measurements off only needs the global target to be
+        // cleared. It must not depend on the instrument still existing,
+        // because this callback is also reached while the owning instrument
+        // widget is being deleted.
+        if (!active){
+          MEASUREMENTS_clear_target();
+          if (getenv("RADIUM_DEBUG_MEASUREMENTS") != NULL)
+            printf("measurements: host: tuner hidden, capture stopped\n");
+          return;
+        }
+
         struct Patch *patch = _patch.data();
         SoundPlugin *plugin = patch != NULL ? (SoundPlugin*)patch->patchdata : NULL;
         if (plugin == NULL){
@@ -1587,14 +1598,11 @@ public:
           return;
         }
 
-        if (active)
-          MEASUREMENTS_set_target(SP_get_sound_producer(plugin), plugin);
-        else
-          MEASUREMENTS_clear_target();
+        MEASUREMENTS_set_target(SP_get_sound_producer(plugin), plugin);
 
         if (getenv("RADIUM_DEBUG_MEASUREMENTS") != NULL)
-          printf("measurements: host: tuner %s for patch=%p plugin=%p\n",
-                 active ? "shown, capturing" : "hidden, capture stopped", (void*)patch, (void*)plugin);
+          printf("measurements: host: tuner shown, capturing for patch=%p plugin=%p\n",
+                 (void*)patch, (void*)plugin);
       };
       gridLayout_3->addWidget(_fx_tune_widget, 1, 0);
 
