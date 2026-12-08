@@ -240,15 +240,16 @@ static int *keymap = NULL;
 
 // https://msdn.microsoft.com/en-us/library/windows/desktop/dd375731%28v=vs.85%29.aspx
 static void init_keymap(void){
-  if (keymap==NULL){
+  if (keymap==NULL)
+  {
+	  keymap = (int*)calloc(0x100, sizeof(int));
     
-    keymap = (int*)calloc(sizeof(int), 0x100);
-    
-    for(int i=0;i<0x100;i++)
-      keymap[i] = EVENT_NO;
-    
-  } else {
-    R_ASSERT_NON_RELEASE(false);
+	  for(int i=0;i<0x100;i++)
+		  keymap[i] = EVENT_NO;
+  }
+  else
+  {
+	  R_ASSERT_NON_RELEASE(false);
   }
   
   // alpha

@@ -700,9 +700,10 @@ DllMain(HANDLE hinstDLL, DWORD dwReason, LPVOID lpvReserved)
 #endif
 
 
-void CRASHREPORTER_windows_init(void){
-  g_module_name = (wchar_t*)calloc(sizeof(wchar_t), MAX_MODULE_NAME);
-  backtrace_register();
+void CRASHREPORTER_windows_init(void)
+{
+	g_module_name = (wchar_t*)calloc(MAX_MODULE_NAME, sizeof(wchar_t));
+	backtrace_register();
 }
 
 void CRASHREPORTER_windows_close(void){
