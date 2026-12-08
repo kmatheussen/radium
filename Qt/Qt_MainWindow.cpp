@@ -24,6 +24,21 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include <unistd.h> // Must be placed after includepyton/api_proc to avoid compilation error.
 
+#if defined(FOR_WINDOWS)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <QCoreApplication>
+#  include <QDir>
+#  include <QFileInfo>
+#  include <shellapi.h>
+#  include <shobjidl.h>
+#  include <propsys.h>
+#  include <propkey.h>
+#  include <propvarutil.h>
+#endif
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnull-dereference"
 #include <QApplication>
@@ -764,6 +779,92 @@ public:
 QFont g_initial_editor_font;
 
 QWidget *g_main_window = NULL;
+
+#if defined(FOR_WINDOWS)
+static const wchar_t *g_windows_app_user_model_id = L"KjetilMatheussen.Radium";
+
+static QString get_windows_launcher_path(void)
+{
+	const QString bin_dir = QCoreApplication::applicationDirPath();
+	const QString launcher_path = QDir::cleanPath(bin_dir + QStringLiteral("/../radium.exe"));
+
+	if (QFileInfo::exists(launcher_path))
+		return launcher_path;
+
+	return QCoreApplication::applicationFilePath();
+}
+
+static void set_windows_class_icon(HWND hwnd)
+{
+	const HICON big_icon = (HICON)LoadImageW(GetModuleHandleW(NULL),
+						 MAKEINTRESOURCEW(256),
+						 IMAGE_ICON,
+						 GetSystemMetrics(SM_CXICON),
+						 GetSystemMetrics(SM_CYICON),
+						 LR_SHARED);
+	const HICON small_icon = (HICON)LoadImageW(GetModuleHandleW(NULL),
+						   MAKEINTRESOURCEW(256),
+						   IMAGE_ICON,
+						   GetSystemMetrics(SM_CXSMICON),
+						   GetSystemMetrics(SM_CYSMICON),
+						   LR_SHARED);
+
+	if (big_icon != NULL)
+		SetClassLongPtrW(hwnd, GCLP_HICON, (LONG_PTR)big_icon);
+
+	if (small_icon != NULL)
+		SetClassLongPtrW(hwnd, GCLP_HICONSM, (LONG_PTR)small_icon);
+}
+
+void OS_WINDOWS_init_taskbar_identity(void)
+{
+	SetCurrentProcessExplicitAppUserModelID(g_windows_app_user_model_id);
+}
+
+void OS_WINDOWS_set_taskbar_window_properties(QWidget *window)
+{
+	if (window == NULL)
+		return;
+
+	HWND hwnd = (HWND)window->winId();
+	if (hwnd == NULL)
+		return;
+
+	set_windows_class_icon(hwnd);
+
+	IPropertyStore *store = NULL;
+	if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_IPropertyStore, (void**)&store)) || store == NULL)
+		return;
+
+	const QString launcher_path = get_windows_launcher_path();
+	const QString native_launcher_path = QDir::toNativeSeparators(launcher_path);
+	const QString relaunch_command = QStringLiteral("\"") + native_launcher_path + QStringLiteral("\"");
+	// icons/resfile.rc gives the dog icon resource ID 256. A negative resource
+	// ID makes Windows load it as an executable resource instead of treating
+	// the number as an icon index.
+	const QString relaunch_icon = native_launcher_path + QStringLiteral(",-256");
+
+	auto set_string = [store](const PROPERTYKEY &key, const QString &value)
+	{
+		PROPVARIANT propvariant;
+		PropVariantInit(&propvariant);
+
+		const HRESULT result = InitPropVariantFromString(reinterpret_cast<const wchar_t *>(value.utf16()), &propvariant);
+		if (SUCCEEDED(result))
+		{
+			store->SetValue(key, propvariant);
+			PropVariantClear(&propvariant);
+		}
+	};
+
+	set_string(PKEY_AppUserModel_ID, QStringLiteral("KjetilMatheussen.Radium"));
+	set_string(PKEY_AppUserModel_RelaunchCommand, relaunch_command);
+	set_string(PKEY_AppUserModel_RelaunchIconResource, relaunch_icon);
+
+	store->Commit();
+	store->Release();
+}
+#endif // FOR_WINDOWS
 
 static QWidget *g_menu_bar_notch_gap_widget = NULL; // Empty area reserved where the notch is placed in the main menu bar when the window is full screen on a mac with a notch.
 

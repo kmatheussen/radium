@@ -4652,9 +4652,26 @@ int radium_main(const char *arg){
 	  moveWindowToCentre(main_window, g_startup_rect); // that changes window position
   }
 
+#if defined(FOR_WINDOWS)
+  // Give Explorer a stable taskbar identity and relaunch icon before the
+  // window is shown, so a new Radium version doesn't make it cache a generic
+  // icon for the first session.
+  OS_WINDOWS_set_taskbar_window_properties(main_window);
+#endif
+
   main_window->show();
   main_window->raise();
   main_window->activateWindow();
+
+#if defined(FOR_WINDOWS)
+  // Force a fresh WM_SETICON on the visible window. Qt would normally do this
+  // when the window is created, but Explorer may have created the taskbar
+  // button from an older cached icon by then.
+  main_window->setWindowIcon(QApplication::windowIcon());
+  QTimer::singleShot(0, main_window, [main_window](){
+      main_window->setWindowIcon(QApplication::windowIcon());
+  });
+#endif
 
 #if defined(FOR_MACOSX) && defined(USE_QT6)
   OS_OSX_install_fullscreen_button_redirect((void*)main_window->winId()); // Make the green button run the home-made fullscreen (same as F11) instead of the native fullscreen.
@@ -5518,6 +5535,10 @@ static void radium_atexit_handler(void)
 int main(int argc, char **argv){
   //return 0;
 
+#if defined(FOR_WINDOWS)
+  OS_WINDOWS_init_taskbar_identity();
+#endif
+
 #if defined(RADIUM_USES_ASAN)
 #if defined(RELEASE)
 #  error "error"
@@ -5780,6 +5801,12 @@ int main(int argc, char **argv){
   g_qt_is_running = true;
 
   atexit(radium_atexit_handler);
+
+  // Set the application icon before any top-level window can be created.
+  // Otherwise, a startup dialog (e.g. the GPU backend dialog) can become the
+  // first window of the process and make Explorer cache a generic taskbar
+  // icon for the whole session.
+  qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_dog_logo_256x256_colorized.png").id)));
 
   determine_dpi_and_gfx_scale();
 
@@ -6047,9 +6074,6 @@ int main(int argc, char **argv){
   }
 
 
-  
-  //qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_logo_256x256_colorized.png").id)));
-  qapplication->setWindowIcon(QIcon(STRING_get_qstring(OS_get_full_program_file_path("graphics/radium_dog_logo_256x256_colorized.png").id)));
   
   {
     // Add fonts in the "fonts" directory
