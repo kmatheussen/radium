@@ -1194,7 +1194,7 @@ Examples:
                                                            :gui-or-area ;; if this one is set, and focus-keybinding is #f, focus-keybinding will be set automatically from gui-or-area.
                                                            :ra-funcname-is-in-python-format
                                                            :display-name ;; Optional name to show in the menu instead of the technical function name and arguments.
-                                                           :selected-display-keybinding 'use-primary ;; The keybinding belonging to the menu entry that was right-clicked. If explicitly set to #f, removing is considered a bug.
+                                                           :selected-display-keybinding 'use-primary ;; The keybinding belonging to the menu entry that was right-clicked. If it is not one of the command's real keybindings, the primary keybinding is used instead.
                                                            :list-all-keybindings #t ;; List all keybindings in separate sections. Used for all GUI elements that have no per-keybinding menu rows. Menu entries explicitly set this to #f.
                                                            )
 
@@ -1238,11 +1238,6 @@ Examples:
                                   "FOCUS_EDITOR FOCUS_MIXER FOCUS_SEQUENCER"))))
                                  
   (define primary-keybinding (get-displayable-keybinding ra-funcname args ra-funcname-is-in-python-format))
-  (define keybinding (if (and (string? selected-display-keybinding)
-                              (not (string=? selected-display-keybinding "")))
-                         selected-display-keybinding
-                         primary-keybinding))
-  (define has-keybinding (not (string=? keybinding "")))
 
   (define (grab-keybinding! raw-keybindings additional-binding)
     (FROM_C-request-grab-keybinding :ra-funcname ra-funcname
@@ -1264,36 +1259,44 @@ Examples:
                 raw-keybindings)))
 
   (define (get-single-keybinding-popup-entries)
-    (define selected-raw-keybindings
+    (define displayed-raw-keybindings
       (cond ((eq? selected-display-keybinding 'use-primary)
-             (get-raw-keybindings-from-display python-command primary-keybinding))
+             #f)
             ((and (string? selected-display-keybinding)
                   (not (string=? selected-display-keybinding "")))
              (get-raw-keybindings-from-display python-command selected-display-keybinding))
             (else
              #f)))
 
+    ;; A menu entry can display a shortcut that is not a keybinding for the
+    ;; command, for instance "Left Alt x 2" or a mouse gesture. Use the
+    ;; command's primary keybinding in that case.
+    (define use-primary-keybinding?
+      (not displayed-raw-keybindings))
+
+    (define selected-raw-keybindings
+      (if use-primary-keybinding?
+          (get-raw-keybindings-from-display python-command primary-keybinding)
+          displayed-raw-keybindings))
+
+    (define keybinding
+      (if use-primary-keybinding?
+          primary-keybinding
+          selected-display-keybinding))
+
+    (define has-keybinding
+      (not (string=? keybinding "")))
+
     (define (change-or-add!)
-      (cond (has-keybinding
-             (if selected-raw-keybindings
-                 (grab-keybinding! selected-raw-keybindings #f)
-                 ;; We don't know which keybinding was right-clicked.
-                 ;; That's a bug, so don't change anything.
-                 (assert #f)))
-            (else
-             (grab-keybinding! #f #f))))
+      (grab-keybinding! selected-raw-keybindings #f))
 
     (define (remove!)
-      (if selected-raw-keybindings
-          (remove-keybindings! selected-raw-keybindings)
-          ;; We don't know which keybinding was right-clicked.
-          ;; That's a bug, so don't remove anything.
-          (assert #f)))
+      (remove-keybindings! selected-raw-keybindings))
 
     (define (create-additional!)
       (grab-keybinding! #f #t))
 
-    (if has-keybinding
+    (if (and has-keybinding selected-raw-keybindings)
         (list
          (<-> "Change keybinding \"" keybinding "\"...")
          change-or-add!
@@ -1333,7 +1336,7 @@ Examples:
                      (lambda ()
                        (grab-keybinding! #f #t)))))))
 
-  ;;(c-display "------------KEYBINDING:" keybinding)
+  ;;(c-display "------------KEYBINDING:" primary-keybinding)
 
   (if list-all-keybindings
       (get-all-keybindings-popup-entries)
