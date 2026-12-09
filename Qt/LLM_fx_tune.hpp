@@ -99,6 +99,9 @@ struct FxInstrumentParamState
 	// unknown then ("Bass: 200" may be the loudest setting of a -60..+12 dB
 	// gain), so the control's display text must not be scaled linearly.
 	bool is_clamped = false;
+	// True when the control already has a modulator (read by the host), so the
+	// model knows to use "replace"/"remove" instead of "add".
+	bool has_modulator = false;
 };
 
 // What the instrument currently sounds like, measured from its own output.
@@ -252,6 +255,11 @@ struct FxPlugin
 	// are the same plugin type/name, so this is what tells them apart in the
 	// inserted list and in "remove_plugins".
 	QString instrument_name;
+	// The numeric controls of an inserted instance, so the model can target
+	// them with a modulator. Empty for entries of the available-plugins
+	// catalog. Only filled for inserted instances.
+	QVector<FxInstrumentParamState> params;
+	int omitted_params = 0;
 };
 
 // One modulation action proposed by the LLM. A modulator is an LFO-like
@@ -267,7 +275,13 @@ struct FxModulation
 	};
 
 	Action action = ADD;
-	QString effect;             // exact catalog effect name
+	QString effect;             // exact system effect or instrument control name
+	// Patch name of the inserted effect plugin whose control is targeted.
+	// Empty for a system effect or a control of the current instrument.
+	QString instrument;
+	// True when 'effect' is a control of the current instrument or of an
+	// inserted effect plugin, rather than one of the built-in system effects.
+	bool is_instrument_control = false;
 	QString type;               // "sine", "triangle", "square", "saw", "inverted saw", "random"; empty = not provided
 	int tempo_numerator = -1;   // LFO cycles per beat = numerator/denominator; -1 = not provided
 	int tempo_denominator = -1;
@@ -313,6 +327,15 @@ static inline QString fx_modulator_type_name(int type_index)
 	return "sine";
 }
 
+// "Calf Vintage Delay 2: Delay Time" for an inserted effect's control,
+// otherwise just the effect/control name.
+static inline QString fx_modulation_target_label(const FxModulation &modulation)
+{
+	if (modulation.instrument.isEmpty())
+		return modulation.effect;
+	return modulation.instrument + ": " + modulation.effect;
+}
+
 // A short description of a modulation action for the status line.
 static inline QString fx_summarize_modulations(const QVector<FxModulation> &modulations, int max_modulations = 2)
 {
@@ -329,7 +352,7 @@ static inline QString fx_summarize_modulations(const QVector<FxModulation> &modu
 
 		if (modulation.action == FxModulation::REMOVE)
 		{
-			parts.append(QString("Removed the modulator from %1").arg(modulation.effect));
+			parts.append(QString("Removed the modulator from %1").arg(fx_modulation_target_label(modulation)));
 			count++;
 			continue;
 		}
@@ -343,8 +366,8 @@ static inline QString fx_summarize_modulations(const QVector<FxModulation> &modu
 			settings.append(QString("%1-%2%").arg((int)qRound((modulation.min_scaled >= 0.0f ? modulation.min_scaled : 0.0f) * 100)).arg((int)qRound((modulation.max_scaled >= 0.0f ? modulation.max_scaled : 1.0f) * 100)));
 
 		const QString what = (modulation.action == FxModulation::ADD)
-		  ? QString("Added a modulator to %1").arg(modulation.effect)
-		  : QString("Changed the modulator on %1").arg(modulation.effect);
+		  ? QString("Added a modulator to %1").arg(fx_modulation_target_label(modulation))
+		  : QString("Changed the modulator on %1").arg(fx_modulation_target_label(modulation));
 
 		parts.append(settings.isEmpty() ? what : what + " (" + settings.join(", ") + ")");
 		count++;
@@ -682,7 +705,7 @@ static inline QString build_fx_system_prompt_intro(void)
 	  "Schema:\n"
 	  "{\"changes\":[{\"name\":\"<exact system effect name>\",\"value\":<number>}, ...], "
 	  "\"instrument_changes\":[{\"name\":\"<exact current instrument control name>\",\"value\":<number>}, ...], "
-	  "\"modulators\":[{\"action\":\"add|replace|remove\",\"effect\":\"<exact effect name>\",\"type\":\"sine|triangle|square|saw|inverted saw|random\","
+	  "\"modulators\":[{\"action\":\"add|replace|remove\",\"instrument\":\"<optional inserted effect patch name>\",\"effect\":\"<exact effect or control name>\",\"type\":\"sine|triangle|square|saw|inverted saw|random\","
 	  "\"tempo_numerator\":1,\"tempo_denominator\":2,\"min\":0.0,\"max\":1.0}, ...], "
 	  "\"add_plugins\":[{\"name\":\"<exact plugin name>\",\"type\":\"<exact plugin type>\",\"container\":\"<container name, only if needed>\"}, ...], "
 	  "\"remove_plugins\":[{\"name\":\"<exact plugin name>\",\"type\":\"<exact plugin type>\",\"container\":\"<container name, only if needed>\"}, ...], "
@@ -782,16 +805,21 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "instrument's direct signal from the main mix while the bus send keeps working; set it back to 1 when the "
 	  "instrument itself should be heard again. Never do this by turning note duplicator voices off. The effect's "
 	  "own wet/dry balance is set on the bus in the mixer.\n"
-	  "10) Modulation: a modulator is an LFO-like controller that continuously moves one numeric system-effect parameter. "
+	  "10) Modulation: a modulator is an LFO-like controller that continuously moves one numeric parameter. "
 	  "Use the separate \"modulators\" array for requests like 'modulate the high pass', 'wobble', 'slow sweep', "
-	  "'pulse' or 'stop modulating X' (never put these in either change array). Use only system-effect names here. action: \"add\" (default; only when the effect "
-	  "has no modulator - effects that already have one are marked [modulated]), \"replace\" (change the settings of "
-	  "an existing modulator) or \"remove\". type (default sine): sine, triangle, square, saw, inverted saw or "
-	  "random. tempo_numerator/tempo_denominator is the LFO rate in cycles per beat (default 1/2; slow = 1/4 to 1/8, "
-	  "fast = 1/1 to 4/1). min and max are the lower/upper scaled bounds 0..1 (default 0..1; narrow them, e.g. "
-	  "0.4..0.6, for a subtle effect; min > max inverts the LFO). Only numeric effects can be modulated, not "
-	  "On/Off effects. Use at most 2 modulator actions per reply. (A modulator added to 'System Pitch' also "
-	  "switches on the pitch shifter automatically.)\n"
+	  "'pulse' or 'stop modulating X' (never put these in either change array). A modulator can target a system "
+	  "effect, a numeric control of the current instrument, or a numeric control of an effect plugin inserted "
+	  "after this instrument. Leave \"instrument\" empty for a system effect or a current-instrument control; set "
+	  "it to the inserted plugin's exact patch name for an inserted effect. Put the exact effect/control name in "
+	  "\"effect\". Controls that already have a modulator are marked [modulated]. action: \"add\" (default; only "
+	  "when the target has no modulator), \"replace\" (change the settings of an existing modulator) or \"remove\". "
+	  "type (default sine): sine, triangle, square, saw, inverted saw or random. tempo_numerator/tempo_denominator "
+	  "is the LFO rate in cycles per beat (default 1/2; slow = 1/4 to 1/8, fast = 1/1 to 4/1). min and max are the "
+	  "lower/upper scaled bounds 0..1 (default 0..1; narrow them, e.g. 0.4..0.6, for a subtle effect; min > max "
+	  "inverts the LFO). Only continuous/integer controls can be modulated, not On/Off or choice/radio controls. "
+	  "Use at most 2 modulator actions per reply. (A modulator added to 'System Pitch' also switches on the pitch "
+	  "shifter automatically.) A plugin added in this same reply has no controls listed yet: insert it and ask the "
+	  "user to repeat the modulation request in the next turn.\n"
 	  "11) Effect plugins: \"add_plugins\" inserts an external effect plugin directly after this instrument in the "
 	  "signal graph (the instrument, and everything already inserted after it, now feeds the new plugin, which "
 	  "feeds the instrument's old destinations). Use it only when the user explicitly asks to add a plugin, or when neither "
@@ -804,7 +832,8 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "example 'more reverb' -> 'System Reverb', 'wider' -> 'System Width'). Add at most one plugin per reply "
 	  "unless the user explicitly asks for several. The parameters of inserted effect plugins (the ones listed "
 	  "under 'Effect plugins currently inserted after this instrument') are not changed by this reply; the user "
-	  "can adjust them in the plugin's mixer strip. If the request is about one of those plugins rather than the "
+	  "can adjust them in the plugin's mixer strip. Their numeric controls can be modulated by naming the plugin's "
+	  "patch name in \"instrument\" (see rule 10). If the request is about one of those plugins rather than the "
 	  "current instrument (for example 'the autotune instrument' after a Faust effect was created), do not change "
 	  "the current instrument's own controls to approximate it: say in \"answer\" that its controls are in its "
 	  "mixer strip, or use \"ask\" when it is unclear which one is meant.\n"
@@ -1489,9 +1518,56 @@ static inline QString fx_compact_control_line(const FxInstrumentParamState &para
 
 	if (!fx_control_description(param).isEmpty())
 		ret += " " + fx_control_description(param);
+	if (param.has_modulator)
+		ret += " [modulated]";
 
 	return ret;
 }
+
+// The modulatable controls of an inserted effect plugin, for the prompt:
+// "Delay Time = 0.500, Feedback = 0.300 [modulated]". Returns an empty string
+// when the plugin has no numeric controls. The position is the normalized
+// 0..1 value the modulator works in. 'max_chars' bounds this plugin's part of
+// the prompt; controls that do not fit are only counted.
+static inline QString fx_inserted_plugin_controls_text(const FxPlugin &plugin, int max_chars)
+{
+	if (plugin.params.isEmpty() || max_chars <= 0)
+		return QString();
+
+	QStringList controls;
+	int used = 0;
+	int skipped = 0;
+	for (const FxInstrumentParamState &param : plugin.params)
+	{
+		QString control = param.display_name.isEmpty() ? param.name : param.display_name;
+		if (!param.display_name.isEmpty() && param.display_name != param.name)
+			control += " [control name: " + param.name + "]";
+		control += " = " + QString::number(param.current_scaled, 'f', 3);
+		if (param.has_modulator)
+			control += " [modulated]";
+
+		const int add = control.size() + (controls.isEmpty() ? 0 : 2);
+		if (!controls.isEmpty() && used + add > max_chars)
+		{
+			skipped++;
+			continue;
+		}
+
+		controls.append(control);
+		used += add;
+	}
+
+	QString ret = "  modulatable controls (position 0-1): " + controls.join(", ");
+	const int more = skipped + plugin.omitted_params;
+	if (more > 0)
+		ret += QString(" (+%1 more)").arg(more);
+	return ret;
+}
+
+// Total prompt budget for the modulatable controls of all inserted effect
+// plugins. The controls are also capped per plugin by the host; this keeps a
+// song with many inserted effects from making every request huge.
+static const int FX_INSERTED_CONTROL_SECTION_BUDGET = 3500;
 
 // The default value of a numeric catalog effect (the middle of its range).
 static inline float fx_param_default_value(const FxParam &param)
@@ -1865,7 +1941,10 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 		for (const FxInstrumentParamState *param : visible_params)
 		{
 			if (ret.size() - section_start_size > section_budget){
-				overflow_names.append(param->display_name.isEmpty() ? param->name : param->display_name);
+				QString overflow_name = param->display_name.isEmpty() ? param->name : param->display_name;
+				if (param->has_modulator)
+					overflow_name += " [modulated]";
+				overflow_names.append(overflow_name);
 				continue;
 			}
 
@@ -1893,6 +1972,8 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 				ret += "]";
 				if (!fx_control_description(*param).isEmpty())
 					ret += " " + fx_control_description(*param);
+				if (param->has_modulator)
+					ret += " [modulated]";
 				ret += "\n";
 				continue;
 			}
@@ -1912,6 +1993,8 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 			ret += "]";
 			if (!fx_control_description(*param).isEmpty())
 				ret += " " + fx_control_description(*param);
+			if (param->has_modulator)
+				ret += " [modulated]";
 			ret += "\n";
 		}
 
@@ -1993,16 +2076,28 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 	}
 	else
 	{
+		int inserted_controls_budget = FX_INSERTED_CONTROL_SECTION_BUDGET;
+
 		for (const FxPlugin &plugin : inserted_plugins)
 		{
 			const QString name = plugin.instrument_name.isEmpty() ? plugin.name : plugin.instrument_name;
 			ret += "- " + name + " [" + plugin.type_name + "]";
 			if (!plugin.container_name.isEmpty())
 				ret += " (container: " + plugin.container_name + ")";
+			const QString controls = fx_inserted_plugin_controls_text(plugin, inserted_controls_budget);
+			if (!controls.isEmpty())
+			{
+				ret += "\n" + controls;
+				inserted_controls_budget -= controls.size();
+				if (inserted_controls_budget < 0)
+					inserted_controls_budget = 0;
+			}
 			ret += "\n";
 		}
 		ret += "(New effects are inserted directly after this instrument, in front of the effects already in "
-		       "this list: the first line is the newest insert. Use the patch name to remove one instance.)\n";
+		       "this list: the first line is the newest insert. Use the patch name to remove one instance. To "
+		       "modulate a control of an inserted effect, put its patch name in \"instrument\" and the control "
+		       "name in \"effect\".)\n";
 	}
 
 	// The request-dependent part goes last: everything before it is either
@@ -2038,7 +2133,8 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 		ret += " This is a question: answer it in \"answer\" (one sentence, at most 200 characters) and change nothing.";
 	}else{
 		ret += " A request that names the plugin ('the plugin', 'the instrument') is answered with "
-		       "\"instrument_changes\"; system effects are the exception, not the default.";
+		       "\"instrument_changes\", or with \"modulators\" when it asks to modulate a control; "
+		       "system effects are the exception, not the default.";
 	}
 	return ret;
 }
@@ -2501,6 +2597,143 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		return NULL;
 	};
 
+	// The current instrument's controls, shared by "instrument_changes" and
+	// "modulators". Built before the modulation loop so a modulator can target
+	// a plugin control by the same names as a normal value change.
+	QHash<QString, const FxInstrumentParamState*> instrument_params_by_name;
+	QHash<QString, const FxInstrumentParamState*> instrument_params_by_display_name;
+	QSet<QString> ambiguous_instrument_display_names;
+	// Normalized keys, so the model's readable name ("Size") also finds the
+	// wrapper's exact name ("2: Size"). A key shared by two controls is
+	// dropped instead of resolving to an arbitrary one.
+	QHash<QString, const FxInstrumentParamState*> instrument_params_by_normalized_key;
+	QSet<QString> ambiguous_normalized_keys;
+
+	auto add_normalized_key = [&instrument_params_by_normalized_key, &ambiguous_normalized_keys](const QString &text, const FxInstrumentParamState *param)
+	{
+		for (const QString &key : fx_control_keys(text))
+		{
+			const FxInstrumentParamState *existing = instrument_params_by_normalized_key.value(key, NULL);
+			if (existing != NULL && existing != param)
+			{
+				instrument_params_by_normalized_key.remove(key);
+				ambiguous_normalized_keys.insert(key);
+			}
+			else if (!ambiguous_normalized_keys.contains(key))
+			{
+				instrument_params_by_normalized_key.insert(key, param);
+			}
+		}
+	};
+
+	for (const FxInstrumentParamState &param : instrument.params)
+	{
+		instrument_params_by_name.insert(param.name.toLower(), &param);
+		add_normalized_key(param.name, &param);
+
+		if (!param.display_name.isEmpty() && param.display_name.toLower() != param.name.toLower())
+		{
+			const QString key = param.display_name.toLower();
+			if (instrument_params_by_display_name.contains(key))
+			{
+				instrument_params_by_display_name.remove(key);
+				ambiguous_instrument_display_names.insert(key);
+			}
+			else if (!ambiguous_instrument_display_names.contains(key))
+				instrument_params_by_display_name.insert(key, &param);
+		}
+		add_normalized_key(param.display_name, &param);
+	}
+
+	auto find_instrument_param = [&instrument_params_by_name,
+	                              &instrument_params_by_display_name,
+	                              &ambiguous_instrument_display_names,
+	                              &instrument_params_by_normalized_key](const QString &name) -> const FxInstrumentParamState*
+	{
+		const QString key = name.toLower();
+		const FxInstrumentParamState *param = instrument_params_by_name.value(key, NULL);
+		if (param == NULL && ambiguous_instrument_display_names.contains(key))
+			return NULL;
+		if (param == NULL)
+			param = instrument_params_by_display_name.value(key, NULL);
+		if (param == NULL)
+			for (const QString &candidate : fx_control_keys(name))
+			{
+				param = instrument_params_by_normalized_key.value(candidate, NULL);
+				if (param != NULL)
+					break;
+			}
+		return param;
+	};
+
+	// Find an inserted effect plugin by its patch name (preferred) or its
+	// plugin name when that is unique. Returns NULL for an unknown or
+	// ambiguous name.
+	auto find_inserted_plugin = [&inserted_plugins](const QString &name) -> const FxPlugin*
+	{
+		const QString key = fx_normalize_plugin_key(name);
+		const FxPlugin *ret = NULL;
+
+		for (const FxPlugin &plugin : inserted_plugins)
+			if (!plugin.instrument_name.isEmpty() && fx_normalize_plugin_key(plugin.instrument_name) == key)
+			{
+				if (ret != NULL)
+					return NULL;
+				ret = &plugin;
+			}
+		if (ret != NULL)
+			return ret;
+
+		for (const FxPlugin &plugin : inserted_plugins)
+			if (fx_normalize_plugin_key(plugin.name) == key)
+			{
+				if (ret != NULL)
+					return NULL;
+				ret = &plugin;
+			}
+
+		return ret;
+	};
+
+	// Find a control in one inserted effect plugin. An exact or displayed
+	// name wins; otherwise the normalized key is used. Returns NULL when the
+	// name is unknown or matches more than one control.
+	auto find_inserted_plugin_param = [](const FxPlugin &plugin, const QString &name) -> const FxInstrumentParamState*
+	{
+		const FxInstrumentParamState *ret = NULL;
+		const QStringList name_keys = fx_control_keys(name);
+
+		for (const FxInstrumentParamState &param : plugin.params)
+		{
+			bool matches = param.name.compare(name, Qt::CaseInsensitive) == 0
+			            || (!param.display_name.isEmpty() && param.display_name.compare(name, Qt::CaseInsensitive) == 0);
+
+			if (!matches)
+				for (const QString &param_key : fx_control_keys(param.name))
+					if (name_keys.contains(param_key))
+					{
+						matches = true;
+						break;
+					}
+			if (!matches)
+				for (const QString &param_key : fx_control_keys(param.display_name))
+					if (name_keys.contains(param_key))
+					{
+						matches = true;
+						break;
+					}
+
+			if (matches)
+			{
+				if (ret != NULL && ret != &param)
+					return NULL;
+				ret = &param;
+			}
+		}
+
+		return ret;
+	};
+
 	QHash<QString, FxChange> resolved;
 	QStringList order;
 
@@ -2608,15 +2841,93 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 			continue;
 		}
 
-		const FxParamState *state = find_state(effect_name);
-		if (state == NULL)
+		const QString target_instrument_string = modulator_object.value("instrument").toString().trimmed();
+
+		const FxParamState *state = NULL;
+		const FxInstrumentParamState *instrument_param = NULL;
+		QString target_instrument_name; // empty for a system effect or current instrument control
+		bool is_instrument_control = false;
+
+		if (target_instrument_string.isEmpty())
 		{
-			result.warnings.append(QString("Ignored modulation of unknown effect '%1'.").arg(effect_name));
+			state = find_state(effect_name);
+			if (state == NULL)
+			{
+				instrument_param = find_instrument_param(effect_name);
+				if (instrument_param != NULL)
+					is_instrument_control = true;
+			}
+
+			// Forgiving fallback: a control name that belongs to exactly one
+			// inserted effect is accepted without "instrument".
+			if (state == NULL && instrument_param == NULL)
+			{
+				const FxInstrumentParamState *unique_param = NULL;
+				QString unique_instrument;
+				int matches = 0;
+				for (const FxPlugin &plugin : inserted_plugins)
+				{
+					const FxInstrumentParamState *candidate = find_inserted_plugin_param(plugin, effect_name);
+					if (candidate != NULL)
+					{
+						matches++;
+						unique_param = candidate;
+						unique_instrument = plugin.instrument_name.isEmpty() ? plugin.name : plugin.instrument_name;
+					}
+				}
+				if (matches == 1)
+				{
+					instrument_param = unique_param;
+					target_instrument_name = unique_instrument;
+					is_instrument_control = true;
+				}
+				else if (matches > 1)
+				{
+					result.warnings.append(QString("Ignored modulation of '%1': it matches controls in several inserted effects; use \"instrument\" to choose one.").arg(effect_name));
+					continue;
+				}
+			}
+		}
+		else if (target_instrument_string.compare("current", Qt::CaseInsensitive) == 0
+		         || (!instrument.instrument_name.isEmpty()
+		             && target_instrument_string.compare(instrument.instrument_name, Qt::CaseInsensitive) == 0))
+		{
+			instrument_param = find_instrument_param(effect_name);
+			if (instrument_param != NULL)
+				is_instrument_control = true;
+		}
+		else
+		{
+			const FxPlugin *target_plugin = find_inserted_plugin(target_instrument_string);
+			if (target_plugin != NULL)
+			{
+				instrument_param = find_inserted_plugin_param(*target_plugin, effect_name);
+				if (instrument_param != NULL)
+				{
+					is_instrument_control = true;
+					target_instrument_name = target_plugin->instrument_name.isEmpty() ? target_plugin->name : target_plugin->instrument_name;
+				}
+			}
+		}
+
+		if (state == NULL && instrument_param == NULL)
+		{
+			if (target_instrument_string.isEmpty())
+				result.warnings.append(QString("Ignored modulation of unknown effect '%1'.").arg(effect_name));
+			else
+				result.warnings.append(QString("Ignored modulation of unknown effect or control '%1' in '%2'.").arg(effect_name, target_instrument_string));
 			continue;
 		}
-		if (state->param.is_bool)
+
+		const QString param_name = state != NULL ? state->param.name : instrument_param->name;
+		const bool is_modulatable = state != NULL
+		                          ? !state->param.is_bool
+		                          : (instrument_param->format == FX_INSTRUMENT_PARAM_FLOAT || instrument_param->format == FX_INSTRUMENT_PARAM_INT);
+		const bool has_modulator = state != NULL ? state->has_modulator : instrument_param->has_modulator;
+
+		if (!is_modulatable)
 		{
-			result.warnings.append(QString("Ignored modulation of the On/Off effect '%1' (only numeric effects can be modulated).").arg(state->param.name));
+			result.warnings.append(QString("Ignored modulation of '%1' (only continuous or integer controls can be modulated, not On/Off or choice controls).").arg(param_name));
 			continue;
 		}
 
@@ -2628,26 +2939,28 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		  action = FxModulation::REPLACE;
 		else if (!action_string.isEmpty() && action_string != "add")
 		{
-			result.warnings.append(QString("Ignored modulation of '%1': unknown action '%2'.").arg(state->param.name, action_string));
+			result.warnings.append(QString("Ignored modulation of '%1': unknown action '%2'.").arg(param_name, action_string));
 			continue;
 		}
 
-		if (action == FxModulation::ADD && state->has_modulator)
+		if (action == FxModulation::ADD && has_modulator)
 		{
-			result.warnings.append(QString("Ignored 'add' for '%1': it already has a modulator (use 'replace' or 'remove').").arg(state->param.name));
+			result.warnings.append(QString("Ignored 'add' for '%1': it already has a modulator (use 'replace' or 'remove').").arg(param_name));
 			continue;
 		}
-		if (action == FxModulation::REMOVE && !state->has_modulator)
+		if (action == FxModulation::REMOVE && !has_modulator)
 		{
-			result.warnings.append(QString("Ignored 'remove' for '%1': it has no modulator.").arg(state->param.name));
+			result.warnings.append(QString("Ignored 'remove' for '%1': it has no modulator.").arg(param_name));
 			continue;
 		}
-		if (action == FxModulation::REPLACE && !state->has_modulator)
+		if (action == FxModulation::REPLACE && !has_modulator)
 		  action = FxModulation::ADD; // Forgiving: replace on an unmodulated effect becomes add.
 
 		FxModulation modulation;
 		modulation.action = action;
-		modulation.effect = state->param.name;
+		modulation.effect = param_name;
+		modulation.instrument = target_instrument_name;
+		modulation.is_instrument_control = is_instrument_control;
 
 		if (action != FxModulation::REMOVE)
 		{
@@ -2655,7 +2968,7 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 			if (!type.isEmpty())
 			{
 				if (fx_modulator_type_index(type) < 0)
-					result.warnings.append(QString("Unknown modulator type '%1' for '%2'; using the default sine.").arg(type, state->param.name));
+					result.warnings.append(QString("Unknown modulator type '%1' for '%2'; using the default sine.").arg(type, param_name));
 				else
 					modulation.type = type;
 			}
@@ -2683,51 +2996,6 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 
 	for (const QString &key : order)
 	  result.changes.append(resolved.value(key));
-
-	QHash<QString, const FxInstrumentParamState*> instrument_params_by_name;
-	QHash<QString, const FxInstrumentParamState*> instrument_params_by_display_name;
-	QSet<QString> ambiguous_instrument_display_names;
-	// Normalized keys, so the model's readable name ("Size") also finds the
-	// wrapper's exact name ("2: Size"). A key shared by two controls is
-	// dropped instead of resolving to an arbitrary one.
-	QHash<QString, const FxInstrumentParamState*> instrument_params_by_normalized_key;
-	QSet<QString> ambiguous_normalized_keys;
-
-	auto add_normalized_key = [&instrument_params_by_normalized_key, &ambiguous_normalized_keys](const QString &text, const FxInstrumentParamState *param)
-	{
-		for (const QString &key : fx_control_keys(text))
-		{
-			const FxInstrumentParamState *existing = instrument_params_by_normalized_key.value(key, NULL);
-			if (existing != NULL && existing != param)
-			{
-				instrument_params_by_normalized_key.remove(key);
-				ambiguous_normalized_keys.insert(key);
-			}
-			else if (!ambiguous_normalized_keys.contains(key))
-			{
-				instrument_params_by_normalized_key.insert(key, param);
-			}
-		}
-	};
-
-	for (const FxInstrumentParamState &param : instrument.params)
-	{
-		instrument_params_by_name.insert(param.name.toLower(), &param);
-		add_normalized_key(param.name, &param);
-
-		if (!param.display_name.isEmpty() && param.display_name.toLower() != param.name.toLower())
-		{
-			const QString key = param.display_name.toLower();
-			if (instrument_params_by_display_name.contains(key))
-			{
-				instrument_params_by_display_name.remove(key);
-				ambiguous_instrument_display_names.insert(key);
-			}
-			else if (!ambiguous_instrument_display_names.contains(key))
-				instrument_params_by_display_name.insert(key, &param);
-		}
-		add_normalized_key(param.display_name, &param);
-	}
 
 	QHash<QString, FxInstrumentChange> resolved_instrument_changes;
 	QStringList instrument_change_order;

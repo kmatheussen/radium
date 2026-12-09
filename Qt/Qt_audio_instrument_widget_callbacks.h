@@ -137,7 +137,11 @@ static void add_catalog_plugin(QVector<radium::llm::FxPlugin> &plugins,
   if (seen.contains(key))
     return;
   seen.insert(key);
-  plugins.append(radium::llm::FxPlugin{type_name, name, container_name, QString()});
+  radium::llm::FxPlugin plugin;
+  plugin.type_name = type_name;
+  plugin.name = name;
+  plugin.container_name = container_name;
+  plugins.append(plugin);
 }
 
 struct InsertedEffectPlugin{
@@ -191,6 +195,71 @@ static QVector<InsertedEffectPlugin> find_inserted_effect_plugins(struct Patch *
   return ret;
 }
 
+// Cap for the control list of one inserted effect. A big VST effect can
+// expose hundreds of controls; the prompt only needs the numeric ones, and
+// the rest are summarized as a count.
+static const int FX_INSERTED_EFFECT_MAX_CONTROLS = 32;
+
+// The modulatable controls of an inserted effect plugin: numeric controls
+// only, in normalized 0..1 form (which is the form the modulator writes).
+// On/off and choice/radio controls are left out because an LFO cannot move
+// them meaningfully. MIDI controller pseudo-controls are left out too.
+static QVector<radium::llm::FxInstrumentParamState> read_inserted_effect_params(struct Patch *patch, int max_params, int *omitted_params)
+{
+  QVector<radium::llm::FxInstrumentParamState> ret;
+  *omitted_params = 0;
+
+  if (patch == NULL || patch->patchdata == NULL)
+    return ret;
+
+  SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+  if (plugin == NULL || plugin->type == NULL)
+    return ret;
+
+  for (int effect_num = 0; effect_num < plugin->type->num_effects; effect_num++){
+    if (plugin->type->effect_is_visible != NULL && !plugin->type->effect_is_visible(plugin, effect_num))
+      continue;
+
+    const char *effect_name = PLUGIN_get_effect_name(plugin, effect_num);
+    if (effect_name == NULL || effect_name[0] == 0)
+      continue;
+
+    radium::llm::FxInstrumentParamState probe;
+    probe.name = QString::fromUtf8(effect_name);
+    if (radium::llm::fx_is_midi_controller_param(probe))
+      continue;
+
+    const int format = PLUGIN_get_effect_format(plugin, effect_num);
+    if (format != EFFECT_FORMAT_FLOAT && format != EFFECT_FORMAT_INT)
+      continue;
+
+    const float current_scaled = PLUGIN_get_effect_value2(plugin, effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_SCALED);
+    if (!std::isfinite(current_scaled) || current_scaled < -0.001f || current_scaled > 1.001f)
+      continue;
+
+    if (ret.size() >= max_params){
+      (*omitted_params)++;
+      continue;
+    }
+
+    radium::llm::FxInstrumentParamState param;
+    param.effect_num = effect_num;
+    param.name = QString::fromUtf8(effect_name);
+    param.display_name = param.name;
+    if (plugin->type->get_displayable_effect_name != NULL){
+      const char *display_name = plugin->type->get_displayable_effect_name(plugin, effect_num);
+      if (display_name != NULL && display_name[0] != 0)
+        param.display_name = QString::fromUtf8(display_name);
+    }
+    param.current_scaled = std::max(0.0f, std::min(1.0f, current_scaled));
+    param.format = format == EFFECT_FORMAT_INT ? radium::llm::FX_INSTRUMENT_PARAM_INT : radium::llm::FX_INSTRUMENT_PARAM_FLOAT;
+    param.has_modulator = hasModulator(patch->id, effect_name);
+    ret.append(param);
+  }
+
+  return ret;
+}
+
 // The inserted effects, in signal-chain order, one entry per instance. They
 // are deliberately not deduplicated by plugin type: two Faust Dev 2 effects
 // ("Autotune", "Distortion") are different effects at different positions
@@ -199,8 +268,13 @@ static QVector<radium::llm::FxPlugin> get_inserted_effect_plugin_catalog(struct 
 {
   QVector<radium::llm::FxPlugin> ret;
 
-  for (const InsertedEffectPlugin &inserted : find_inserted_effect_plugins(patch))
-    ret.append(inserted.fx);
+  for (const InsertedEffectPlugin &inserted : find_inserted_effect_plugins(patch)){
+    radium::llm::FxPlugin fx = inserted.fx;
+    fx.params = read_inserted_effect_params(PATCH_get_from_id(inserted.instrument_id),
+                                            FX_INSERTED_EFFECT_MAX_CONTROLS,
+                                            &fx.omitted_params);
+    ret.append(fx);
+  }
 
   return ret;
 }
@@ -814,6 +888,7 @@ public:
           param.effect_num = effect_num;
           param.name = QString::fromUtf8(effect_name);
           param.display_name = param.name;
+          param.has_modulator = hasModulator(patch->id, effect_name);
           if (type->get_displayable_effect_name != NULL){
             const char *display_name = type->get_displayable_effect_name(plugin, effect_num);
             if (display_name != NULL && display_name[0] != 0)
@@ -1163,13 +1238,32 @@ public:
       // the modulator patch and adding/removing the target).
       auto apply_modulations = [this](const QVector<radium::llm::FxModulation> &modulations) -> bool
       {
-        struct Patch *patch = _patch.data();
-        if (patch == NULL)
+        struct Patch *current_patch = _patch.data();
+        if (current_patch == NULL)
           return false;
 
-        SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
-        if (plugin == NULL)
+        SoundPlugin *current_plugin = (SoundPlugin*)current_patch->patchdata;
+        if (current_plugin == NULL)
           return false;
+
+        // A modulator can target the current instrument (empty 'instrument'),
+        // or one of the effect plugins inserted after it.
+        auto find_target_patch = [current_patch](const QString &instrument_name) -> struct Patch*
+        {
+          if (instrument_name.isEmpty())
+            return current_patch;
+
+          for (const InsertedEffectPlugin &entry : find_inserted_effect_plugins(current_patch)){
+            const bool matches_patch_name = !entry.fx.instrument_name.isEmpty()
+                                          && entry.fx.instrument_name.compare(instrument_name, Qt::CaseInsensitive) == 0;
+            const bool matches_plugin_name = entry.fx.instrument_name.isEmpty()
+                                           && entry.fx.name.compare(instrument_name, Qt::CaseInsensitive) == 0;
+            if (matches_patch_name || matches_plugin_name)
+              return PATCH_get_from_id(entry.instrument_id);
+          }
+
+          return NULL;
+        };
 
         auto set_modulator_parameters = [](instrument_t modulator_instrument_id, const radium::llm::FxModulation &modulation, bool use_defaults)
         {
@@ -1193,11 +1287,19 @@ public:
         for (const radium::llm::FxModulation &modulation : modulations){
           const QByteArray effect_name = modulation.effect.toUtf8();
 
-          if (modulation.action == radium::llm::FxModulation::REMOVE){
-            const int effect_num = PLUGIN_get_effect_num_from_name(plugin, effect_name.constData());
-            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(patch, effect_num) : NULL;
+          struct Patch *target_patch = find_target_patch(modulation.instrument);
+          if (target_patch == NULL || target_patch->patchdata == NULL)
+            return false;
 
-            removeModulator(patch->id, effect_name.constData());
+          SoundPlugin *target_plugin = (SoundPlugin*)target_patch->patchdata;
+          if (target_plugin == NULL)
+            return false;
+
+          if (modulation.action == radium::llm::FxModulation::REMOVE){
+            const int effect_num = PLUGIN_get_effect_num_from_name(target_plugin, effect_name.constData());
+            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(target_patch, effect_num) : NULL;
+
+            removeModulator(target_patch->id, effect_name.constData());
 
             // Delete the modulator instrument if nothing uses it anymore.
             // (LLM-path only; the UI's "Remove modulator" deliberately leaves
@@ -1209,8 +1311,8 @@ public:
           }
 
           if (modulation.action == radium::llm::FxModulation::REPLACE){
-            const int effect_num = PLUGIN_get_effect_num_from_name(plugin, effect_name.constData());
-            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(patch, effect_num) : NULL;
+            const int effect_num = PLUGIN_get_effect_num_from_name(target_plugin, effect_name.constData());
+            struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(target_patch, effect_num) : NULL;
 
             if (modulator_patch != NULL){
               set_modulator_parameters(modulator_patch->id, modulation, false);
@@ -1226,7 +1328,7 @@ public:
             return false;
 
           set_modulator_parameters(modulator_id, modulation, true);
-          addModulator(patch->id, effect_name.constData(), modulator_id);
+          addModulator(target_patch->id, effect_name.constData(), modulator_id);
         }
 
         return true;
@@ -1384,12 +1486,14 @@ public:
         if (!remove_plugins.isEmpty() && !apply_remove_plugins(remove_plugins))
           return false;
 
-        // A modulated effect must be enabled to be audible (e.g. the
+        // A modulated system effect must be enabled to be audible (e.g. the
         // highpass filter, or 'System Pitch type' for the pitch shifter).
+        // Instrument controls and inserted effect plugins have no system
+        // On/Off pairing, so they are not included here.
         {
           QVector<radium::llm::FxChange> modulation_targets;
           for (const radium::llm::FxModulation &modulation : modulations)
-            if (modulation.action != radium::llm::FxModulation::REMOVE)
+            if (modulation.action != radium::llm::FxModulation::REMOVE && !modulation.is_instrument_control)
               modulation_targets.append(radium::llm::FxChange{modulation.effect, 0.0f});
 
           if (!modulation_targets.isEmpty()){
@@ -1467,10 +1571,13 @@ public:
             _fx_tune_widget->note_instrument_created(instrument_name);
 
 #if defined(WITH_FAUST_DEV) && defined(WITH_FAUST_DEV2)
-          if (!FAUSTWIDGET_generate_effect(new_id, description)){
-            if (_fx_tune_widget != NULL)
-              _fx_tune_widget->add_terminal_status("Could not start the Faust Dev 2 generation.");
-            return false;
+          {
+            const QByteArray description_utf8 = description.toUtf8();
+            if (!FAUSTWIDGET_generate(new_id, description_utf8.constData(), false)){
+              if (_fx_tune_widget != NULL)
+                _fx_tune_widget->add_terminal_status("Could not start the Faust Dev 2 generation.");
+              return false;
+            }
           }
 
           if (_fx_tune_widget != NULL)

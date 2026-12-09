@@ -141,6 +141,32 @@ static FxInstrumentContext make_instrument_context(void)
 	return instrument;
 }
 
+static FxPlugin make_inserted_effect_plugin(const char *patch_name = "Calf Vintage Delay LADSPA 2")
+{
+	FxPlugin plugin;
+	plugin.type_name = "Ladspa";
+	plugin.name = "Calf Vintage Delay LADSPA";
+	plugin.instrument_name = patch_name;
+
+	FxInstrumentParamState delay_time;
+	delay_time.effect_num = 3;
+	delay_time.name = "Delay Time";
+	delay_time.display_name = "Delay Time";
+	delay_time.current_scaled = 0.5f;
+	delay_time.format = FX_INSTRUMENT_PARAM_FLOAT;
+	plugin.params.append(delay_time);
+
+	FxInstrumentParamState feedback;
+	feedback.effect_num = 4;
+	feedback.name = "Feedback";
+	feedback.display_name = "Feedback";
+	feedback.current_scaled = 0.25f;
+	feedback.format = FX_INSTRUMENT_PARAM_FLOAT;
+	plugin.params.append(feedback);
+
+	return plugin;
+}
+
 static void test_catalog(void)
 {
 	printf("catalog:\n");
@@ -406,6 +432,9 @@ static void test_prompts(void)
 	check(system_prompt.contains("Bypass"), "system prompt mentions bypass");
 	check(system_prompt.contains("Solo"), "system prompt mentions solo");
 	check(system_prompt.contains("modulators"), "system prompt explains modulation");
+	check(system_prompt.contains("numeric control of the current instrument"), "system prompt allows modulating an instrument control");
+	check(system_prompt.contains("inserted plugin's exact patch name"), "system prompt explains the inserted effect patch name");
+	check(system_prompt.contains("not On/Off or choice/radio controls"), "system prompt excludes non-numeric controls from modulation");
 	check(system_prompt.contains("cycles per beat"), "system prompt explains the LFO rate");
 	check(system_prompt.contains("add_plugins"), "system prompt explains adding effect plugins");
 	check(system_prompt.contains("remove_plugins"), "system prompt explains removing effect plugins");
@@ -560,6 +589,14 @@ static void test_prompts(void)
 		check(message.contains("system effects are the exception, not the default"), "the final reminder repeats the precedence");
 	}
 
+	{
+		FxInstrumentContext instrument = make_instrument_context();
+		instrument.params[0].has_modulator = true;
+		const QString message = build_fx_user_message(states, instrument, "modulate the 2nd harmonic");
+		check(message.contains("2nd harmonic"), "a modulated instrument control is still listed");
+		check(message.contains("2nd harmonic") && message.contains("[modulated]"), "a modulated instrument control is marked");
+	}
+
 	// Plugins already inserted after the instrument are always listed in
 	// full, since they can be removed by name.
 	{
@@ -567,6 +604,16 @@ static void test_prompts(void)
 		const QString inserted_message = build_fx_user_message(states, inserted, "make it sound like a boom box");
 		check(inserted_message.contains("Effect plugins currently inserted after this instrument"), "user message lists inserted plugins");
 		check(inserted_message.contains("Auto Wah [Ladspa]"), "inserted plugin is listed even when the request does not match it");
+	}
+
+	{
+		FxPlugin inserted = make_inserted_effect_plugin();
+		inserted.params[0].has_modulator = true;
+		const QString message = build_fx_user_message(states, QVector<FxPlugin>{inserted}, "modulate the delay");
+		check(message.contains("modulatable controls (position 0-1)"), "inserted plugin controls are listed for modulation");
+		check(message.contains("Delay Time = 0.500 [modulated]"), "an inserted plugin control keeps its value and modulated marker");
+		check(message.contains("Feedback = 0.250"), "all numeric inserted plugin controls are listed");
+		check(message.contains("put its patch name in \"instrument\""), "the inserted plugin patch-name field is explained");
 	}
 
 	{
@@ -2390,6 +2437,123 @@ static void test_modulations(void)
 		check(result.modulations.size() == 1 && result.modulations[0].tempo_numerator == 32, "rate is clamped");
 	}
 
+	// A modulator can target a control of the current instrument, not only a
+	// system effect. This is the case from ~/.radium/llm.log 2026-12-08T16:04,
+	// where "modulate Start Position" was answered with a System Pitch LFO.
+	{
+		const QVector<FxParamState> states = make_states();
+		const FxInstrumentContext instrument = make_instrument_context();
+		const FxParseResult result = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"effect":"2nd harmonic","type":"triangle"}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+
+		check(result.ok && result.modulations.size() == 1, "current-instrument control modulation parsed");
+		if (result.modulations.size() == 1){
+			const FxModulation &modulation = result.modulations[0];
+			check(modulation.effect == "Harmonic 2", "the display name resolves to the exact control name");
+			check(modulation.is_instrument_control, "the modulation is marked as an instrument control");
+			check(modulation.instrument.isEmpty(), "no inserted-effect name is set for the current instrument");
+			check(modulation.type == "triangle", "the modulation settings are kept");
+		}
+
+		FxInstrumentContext named = make_instrument_context();
+		named.instrument_name = "Organ 1";
+		const FxParseResult explicit_result = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"instrument":"Organ 1","effect":"2nd harmonic"}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), named);
+		check(explicit_result.ok && explicit_result.modulations.size() == 1,
+		      "the current instrument's name can be given explicitly");
+
+		const FxParseResult bool_result = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"effect":"Percussion"}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(bool_result.ok && bool_result.modulations.isEmpty() && bool_result.warnings.size() == 1,
+		      "an On/Off instrument control cannot be modulated");
+	}
+
+	{
+		FxInstrumentContext instrument = make_instrument_context();
+		instrument.params[0].has_modulator = true;
+
+		const FxParseResult add = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"effect":"2nd harmonic"}]})",
+		  make_states(), QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(add.ok && add.modulations.isEmpty() && add.warnings.size() == 1,
+		      "adding to a modulated instrument control is ignored with a warning");
+
+		const FxParseResult replace = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"action":"replace","effect":"2nd harmonic","tempo_denominator":4}]})",
+		  make_states(), QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(replace.ok && replace.modulations.size() == 1
+		      && replace.modulations[0].action == FxModulation::REPLACE
+		      && replace.modulations[0].tempo_denominator == 4,
+		      "a modulated instrument control can be replaced");
+
+		const FxParseResult remove = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"action":"remove","effect":"2nd harmonic"}]})",
+		  make_states(), QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(remove.ok && remove.modulations.size() == 1
+		      && remove.modulations[0].action == FxModulation::REMOVE,
+		      "a modulated instrument control can be removed");
+	}
+
+	// A modulator can target a numeric control of an effect plugin inserted
+	// after the current instrument. This is the "modulate the delay of that
+	// effect" case from ~/.radium/llm.log 2026-12-08T16:03.
+	{
+		const QVector<FxParamState> states = make_states();
+		const FxPlugin inserted = make_inserted_effect_plugin();
+		const QVector<FxPlugin> inserted_plugins{inserted};
+
+		const FxParseResult result = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"instrument":"Calf Vintage Delay LADSPA 2","effect":"Delay Time","type":"sine"}]})",
+		  states, QVector<FxPlugin>(), inserted_plugins, FxInstrumentContext());
+		check(result.ok && result.modulations.size() == 1, "inserted effect control modulation parsed");
+		if (result.modulations.size() == 1){
+			const FxModulation &modulation = result.modulations[0];
+			check(modulation.effect == "Delay Time", "the inserted effect control name is kept");
+			check(modulation.instrument == "Calf Vintage Delay LADSPA 2", "the inserted effect patch name is kept");
+			check(modulation.is_instrument_control, "the inserted effect modulation is marked as an instrument control");
+		}
+
+		// Without "instrument", a control that belongs to exactly one inserted
+		// effect is still resolved.
+		const FxParseResult fallback = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"effect":"Feedback"}]})",
+		  states, QVector<FxPlugin>(), inserted_plugins, FxInstrumentContext());
+		check(fallback.ok && fallback.modulations.size() == 1
+		      && fallback.modulations[0].instrument == "Calf Vintage Delay LADSPA 2",
+		      "a unique inserted effect control needs no explicit instrument");
+
+		// A control name shared by two inserted effects needs "instrument".
+		const FxPlugin second = make_inserted_effect_plugin("Calf Vintage Delay LADSPA 3");
+		const FxParseResult ambiguous = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"effect":"Delay Time"}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>{inserted, second}, FxInstrumentContext());
+		check(ambiguous.ok && ambiguous.modulations.isEmpty() && ambiguous.warnings.size() == 1,
+		      "an ambiguous inserted effect control requires the patch name");
+
+		const FxParseResult unknown_plugin = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"instrument":"No Such Effect","effect":"Delay Time"}]})",
+		  states, QVector<FxPlugin>(), inserted_plugins, FxInstrumentContext());
+		check(unknown_plugin.ok && unknown_plugin.modulations.isEmpty() && unknown_plugin.warnings.size() == 1,
+		      "an unknown inserted effect is rejected");
+
+		const FxParseResult unknown_control = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"instrument":"Calf Vintage Delay LADSPA 2","effect":"No Such Control"}]})",
+		  states, QVector<FxPlugin>(), inserted_plugins, FxInstrumentContext());
+		check(unknown_control.ok && unknown_control.modulations.isEmpty() && unknown_control.warnings.size() == 1,
+		      "an unknown control of an inserted effect is rejected");
+
+		FxPlugin modulated_inserted = inserted;
+		modulated_inserted.params[0].has_modulator = true;
+		const FxParseResult add = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"instrument":"Calf Vintage Delay LADSPA 2","effect":"Delay Time"}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>{modulated_inserted}, FxInstrumentContext());
+		check(add.ok && add.modulations.isEmpty() && add.warnings.size() == 1,
+		      "adding to a modulated inserted effect control is ignored with a warning");
+	}
+
 	check(fx_modulator_type_index("sine") == 0, "type index sine");
 	check(fx_modulator_type_index("Inverted Saw") == 4, "type index inverted saw");
 	check(fx_modulator_type_index("bogus") == -1, "unknown type index");
@@ -2413,6 +2577,13 @@ static void test_modulations(void)
 		remove.action = FxModulation::REMOVE;
 		remove.effect = "System Hp F.";
 		check(fx_summarize_modulations(QVector<FxModulation>{remove}).contains("Removed the modulator from System Hp F."), "remove summary");
+
+		FxModulation inserted;
+		inserted.action = FxModulation::ADD;
+		inserted.effect = "Delay Time";
+		inserted.instrument = "Calf Vintage Delay LADSPA 2";
+		check(fx_summarize_modulations(QVector<FxModulation>{inserted}).contains("Calf Vintage Delay LADSPA 2: Delay Time"),
+		      "inserted effect modulation summary names the patch");
 	}
 }
 
