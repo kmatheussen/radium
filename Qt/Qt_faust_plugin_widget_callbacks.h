@@ -1779,6 +1779,36 @@ public slots:
     return true;
   }
 
+  // Starts an instrument generation on this widget from outside the widget.
+  // Used by the main LLM to hand a natural-language instruction to the
+  // specialized Faust Dev 2 sound-generation agent.
+  bool generate_instrument_from_prompt(const QString &prompt)
+  {
+    if (_llm_session == NULL || _llm_session->is_busy())
+      return false;
+
+    const radium::llm::LLMConfig config = radium::llm::get_config();
+    if (config.api_key.isEmpty() && config.mode != "free")
+    {
+      set_llm_status("No API key set. Click \"LLM settings\" to configure.");
+      return false;
+    }
+
+    const int instr_index = llm_instr_fx_combo->findText("Instr.", Qt::MatchExactly);
+    if (instr_index >= 0)
+      llm_instr_fx_combo->setCurrentIndex(instr_index);
+
+    generate_button->setEnabled(false);
+    _llm_session->set_new_session();
+    _llm_session->generate(prompt);
+    return true;
+  }
+
+  bool llm_is_generating(void) const
+  {
+    return _llm_session != NULL && _llm_session->is_busy();
+  }
+
   // Sets the LLM status text, appending the dollars spent so far in this
   // Radium session. The dollar display is only shown while token prices are
   // available (fetched from the relay); otherwise the cost is unknown and
@@ -1847,6 +1877,12 @@ public slots:
 } // anon. namespace
 
 
+// Implemented below. Declared here so the definitions have a prior
+// declaration and can be called from the Scheme API implementation.
+bool FAUSTWIDGET_generate_instrument_instruction(instrument_t patch_id, const char *instruction);
+bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id);
+
+
 #ifdef WITH_FAUST_DEV
 // Starts a Faust Dev 2 generation for the Faust widget belonging to
 // 'patch_id'. Used by the instrument effect prompt when the user accepts
@@ -1858,6 +1894,40 @@ static inline bool FAUSTWIDGET_generate_effect(instrument_t patch_id, const QStr
       return widget->generate_effect_from_prompt(prompt);
   }
 
+  return false;
+}
+
+// Gives a natural-language instruction to the specialized Faust Dev 2
+// generation agent for 'patch_id'. Used by the main LLM assistant.
+bool FAUSTWIDGET_generate_instrument_instruction(instrument_t patch_id, const char *instruction)
+{
+  const QString prompt = QString::fromUtf8(instruction);
+
+  for (const QPointer<Faust_Plugin_widget> &widget : g_faust_plugin_widgets){
+    if (widget != NULL && widget->_patch.data() != NULL && widget->_patch->id == patch_id)
+      return widget->generate_instrument_from_prompt(prompt);
+  }
+
+  return false;
+}
+
+bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id)
+{
+  for (const QPointer<Faust_Plugin_widget> &widget : g_faust_plugin_widgets){
+    if (widget != NULL && widget->_patch.data() != NULL && widget->_patch->id == patch_id)
+      return widget->llm_is_generating();
+  }
+
+  return false;
+}
+#else
+bool FAUSTWIDGET_generate_instrument_instruction(instrument_t patch_id, const char *instruction)
+{
+  return false;
+}
+
+bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id)
+{
   return false;
 }
 #endif
