@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QFile>
 
 #include "../api/radium_proc.h"
+#include "Qt_faust_plugin_widget_proc.h"
 #include <atomic>
 #include <memory>
 
@@ -1754,11 +1755,12 @@ public slots:
     _llm_session->generate(prompt);
   }
 
-  // Starts a Faust generation on this widget from outside the widget (the
-  // instrument widget's effect prompt uses this when the user accepts
-  // creating a Faust Dev 2 effect). The session is armed as a new creation
-  // and the Instr./FX combo is switched to FX.
-  bool generate_effect_from_prompt(const QString &prompt)
+  // Starts a Faust Dev 2 generation on this widget from outside the widget.
+  // The instrument effect prompt uses this when the user accepts creating a
+  // Faust Dev 2 effect; a future main-LLM caller can use it for an instrument.
+  // The session is armed as a new creation and the Instr./FX combo is set to
+  // the requested mode.
+  bool generate_from_prompt(const QString &prompt, bool as_instrument)
   {
     if (_llm_session == NULL || _llm_session->is_busy())
       return false;
@@ -1770,13 +1772,19 @@ public slots:
       return false;
     }
 
-    const int fx_index = llm_instr_fx_combo->findText("FX", Qt::MatchExactly);
-    if (fx_index >= 0)
-      llm_instr_fx_combo->setCurrentIndex(fx_index);
+    const int index = llm_instr_fx_combo->findText(as_instrument ? "Instr." : "FX", Qt::MatchExactly);
+    if (index >= 0)
+      llm_instr_fx_combo->setCurrentIndex(index);
 
+    generate_button->setEnabled(false);
     _llm_session->set_new_session();
     _llm_session->generate(prompt);
     return true;
+  }
+
+  bool llm_is_generating(void) const
+  {
+    return _llm_session != NULL && _llm_session->is_busy();
   }
 
   // Sets the LLM status text, appending the dollars spent so far in this
@@ -1849,15 +1857,39 @@ public slots:
 
 #ifdef WITH_FAUST_DEV
 // Starts a Faust Dev 2 generation for the Faust widget belonging to
-// 'patch_id'. Used by the instrument effect prompt when the user accepts
-// creating an effect with Faust Dev 2.
-static inline bool FAUSTWIDGET_generate_effect(instrument_t patch_id, const QString &prompt)
+// 'patch_id'. 'as_instrument' selects the widget's "Instr." mode instead of
+// "FX". Used by the instrument effect prompt when the user accepts creating
+// an effect, and by main-LLM callers that want a specialized Faust
+// sub-agent job. The caller must have created the Faust Dev 2 patch already.
+bool FAUSTWIDGET_generate(instrument_t patch_id, const char *instruction, bool as_instrument)
+{
+  const QString prompt = QString::fromUtf8(instruction == NULL ? "" : instruction);
+
+  for (const QPointer<Faust_Plugin_widget> &widget : g_faust_plugin_widgets){
+    if (widget != NULL && widget->_patch.data() != NULL && widget->_patch->id == patch_id)
+      return widget->generate_from_prompt(prompt, as_instrument);
+  }
+
+  return false;
+}
+
+bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id)
 {
   for (const QPointer<Faust_Plugin_widget> &widget : g_faust_plugin_widgets){
     if (widget != NULL && widget->_patch.data() != NULL && widget->_patch->id == patch_id)
-      return widget->generate_effect_from_prompt(prompt);
+      return widget->llm_is_generating();
   }
 
+  return false;
+}
+#else
+bool FAUSTWIDGET_generate(instrument_t patch_id, const char *instruction, bool as_instrument)
+{
+  return false;
+}
+
+bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id)
+{
   return false;
 }
 #endif
