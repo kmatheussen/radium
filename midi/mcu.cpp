@@ -1298,9 +1298,10 @@ static void update_timecode_display(McuPort *port)
 	send_button_led(port, 0x71, !show_bars_and_beats, &port->last_sent_smpte_led);
 	send_button_led(port, 0x72, show_bars_and_beats, &port->last_sent_beats_led);
 
-	// The "rude solo" LED is the SOLO indicator in the display. It is lit while
-	// any instrument (and therefore any audio seqtrack) is soloed.
-	send_button_led(port, 0x73, atLeastOneInstrumentHasSolo(), &port->last_sent_rude_solo_led);
+	// The "rude solo" LED is the SOLO indicator in the display. It blinks while
+	// any instrument (and therefore any audio seqtrack) is soloed. Mackie LED
+	// velocity 1 means blinking; 0 means off.
+	send_button_led_value(port, 0x73, atLeastOneInstrumentHasSolo() ? 1 : 0, &port->last_sent_rude_solo_led);
 
 	char timecode[11];
 
