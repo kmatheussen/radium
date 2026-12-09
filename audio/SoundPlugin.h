@@ -184,6 +184,7 @@ enum{
   EFFNUM_CONTROLS_SHOW_GUI,
   EFFNUM_MIXER_STRIP_SHOW_GUI,
   EFFNUM_PATCH_SHOW_GUI,
+  EFFNUM_OUTPUTS_SHOW_GUI,
 
   // Add new effects here, or earlier.
   
@@ -600,6 +601,7 @@ typedef struct SoundPlugin{
   bool show_controls_gui;
   bool show_mixer_strip_gui;
   bool show_patch_gui;
+  bool show_outputs_gui;
 
   bool show_equalizer_gui;
 

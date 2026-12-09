@@ -50,6 +50,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../common/OS_visual_input.h"
 #include "../common/instruments_proc.h"
 #include "../common/patch_proc.h"
+#include "../common/threading.h"
 #include "../api/api_proc.h"
 #include "../api/api_various_proc.h"
 #include "../embedded_scheme/s7extra_proc.h"
@@ -142,8 +143,13 @@ struct McuPort
 
 	// Main display.
 	int last_sent_timecode_button = -1;
+	bool timecode_button_pressed = false;
 	int last_sent_smpte_led = -1;
 	int last_sent_beats_led = -1;
+	int last_sent_rude_solo_led = -1;
+	// The two characters of the assignment/mode display, as MCU 7-segment
+	// codes. -1 means that the character has not been sent yet.
+	int last_sent_assignment_display[2];
 	int64_t last_timecode_update = -100000;
 	char last_timecode[11];
 	bool timecode_needs_full_update = true;
@@ -154,6 +160,11 @@ struct McuPort
 	bool keybinding_led_pressed[128];
 	int64_t last_keybinding_led_update = -100000;
 
+	// The left display-side button cycles keyboard focus between the editor,
+	// mixer and sequencer.
+	int last_sent_focus_button = -1;
+	bool focus_button_pressed = false;
+
 	// Used to avoid adding a new undo entry for every single fader message.
 	int64_t last_fader_input_time[9];
 
@@ -163,6 +174,15 @@ struct McuPort
 	// While this is in the future, show the pan value on the track panel
 	// instead of the volume.
 	int64_t pan_display_until[8];
+
+	// While this is in the future, a status message is shown on the main
+	// display and the track panels are left alone. 0 means no message.
+	int64_t message_until;
+
+	// True when the fader has been touched but not moved yet. If it is
+	// released without being moved, its editor track is selected (when the
+	// "Fader touch selects track" preference is enabled).
+	bool fader_touch_select[8];
 
 	// True when the fader has been moved by the user and the device still needs
 	// the new motor position. The new position is sent after a short quiet
@@ -212,6 +232,7 @@ struct McuPort
 			last_vpot_input_time[i] = -100000;
 			pan_display_until[i] = -100000;
 			fader_needs_feedback[i] = false;
+			fader_touch_select[i] = false;
 			meter_overload[i] = false;
 			pending_peak_db[i] = MIN_DB;
 			last_colors[i] = -1;
@@ -222,14 +243,25 @@ struct McuPort
 		last_fader_input_time[8] = -100000;
 		fader_needs_feedback[8] = false;
 
+		message_until = 0;
+
 		for(int i=0 ; i<5 ; i++)
 			last_sent_transport[i] = -1;
+
+		last_sent_assignment_display[0] = -1;
+		last_sent_assignment_display[1] = -1;
+
+		last_sent_timecode_button = -1;
+		timecode_button_pressed = false;
 
 		for(int i=0 ; i<128 ; i++)
 		{
 			last_sent_keybinding_led[i] = -1;
 			keybinding_led_pressed[i] = false;
 		}
+
+		last_sent_focus_button = -1;
+		focus_button_pressed = false;
 	}
 };
 
@@ -239,6 +271,18 @@ struct McuPort
 static auto *g_messages = new boost::lockfree::queue<McuMessage, boost::lockfree::capacity<4096> >;
 
 static std::vector<McuPort*> g_ports;
+
+static void show_display_lines(McuPort *port, const char *line1, const char *line2, int msecs);
+static void send_fader(McuPort *port, int fader, int value);
+
+// How long a status message stays on the main display.
+#define MCU_MESSAGE_DURATION_MS 500
+
+static void show_message_on_all_ports(const char *line1, const char *line2)
+{
+	for(McuPort *port : g_ports)
+		show_display_lines(port, line1, line2, MCU_MESSAGE_DURATION_MS);
+}
 
 static bool g_sequencer_has_focus = false;
 static bool g_editor_has_focus = false;
@@ -340,6 +384,120 @@ static bool editor_mode_active(void)
 static bool mixer_mode_active(void)
 {
 	return get_active_mode() == MCU_MODE_MIXER;
+}
+
+static bool focus_switch_available(void)
+{
+	return MCU_editor_enabled() || MCU_mixer_enabled() || MCU_sequencer_enabled();
+}
+
+static const char *get_mode_display_name(int mode)
+{
+	switch(mode)
+	{
+	case MCU_MODE_SEQUENCER:
+		return "Sequencer";
+	case MCU_MODE_EDITOR:
+		return "Editor";
+	case MCU_MODE_MIXER:
+		return "Mixer";
+	default:
+		return "";
+	}
+}
+
+// Show 'text' on every track panel. The text is repeated in each panel, and
+// text that does not fit in one panel (7 characters) is wrapped to the second
+// line of the same panel, so that it does not spill over into the next panel.
+static void show_banner_message_on_all_ports(const char *text, int msecs)
+{
+	const int len = (int)strlen(text);
+	char line1[56];
+	char line2[56];
+
+	if (len == 0)
+		return;
+
+	memset(line1, ' ', 55);
+	memset(line2, ' ', 55);
+	line1[55] = '\0';
+	line2[55] = '\0';
+
+	for(int strip=0 ; strip<8 ; strip++)
+	{
+		const int pos = strip * 7;
+		const int width = R_MIN(7, 55 - pos); // 6 for the last strip
+
+		for(int i=0 ; i<width ; i++)
+		{
+			if (i < len)
+				line1[pos+i] = text[i];
+
+			if (7+i < len)
+				line2[pos+i] = text[7+i];
+		}
+	}
+
+	for(McuPort *port : g_ports)
+		show_display_lines(port, line1, line2, msecs);
+}
+
+static int get_next_focus_mode(int current_mode)
+{
+	switch(current_mode)
+	{
+	case MCU_MODE_EDITOR:
+		if (MCU_mixer_enabled())
+			return MCU_MODE_MIXER;
+		if (MCU_sequencer_enabled())
+			return MCU_MODE_SEQUENCER;
+		return MCU_MODE_EDITOR;
+
+	case MCU_MODE_MIXER:
+		if (MCU_sequencer_enabled())
+			return MCU_MODE_SEQUENCER;
+		if (MCU_editor_enabled())
+			return MCU_MODE_EDITOR;
+		return MCU_MODE_MIXER;
+
+	case MCU_MODE_SEQUENCER:
+		if (MCU_editor_enabled())
+			return MCU_MODE_EDITOR;
+		if (MCU_mixer_enabled())
+			return MCU_MODE_MIXER;
+		return MCU_MODE_SEQUENCER;
+
+	default:
+		if (MCU_editor_enabled())
+			return MCU_MODE_EDITOR;
+		if (MCU_mixer_enabled())
+			return MCU_MODE_MIXER;
+		if (MCU_sequencer_enabled())
+			return MCU_MODE_SEQUENCER;
+		return MCU_MODE_NONE;
+	}
+}
+
+static void switch_focus(void)
+{
+	const int next_mode = get_next_focus_mode(get_active_mode());
+
+	switch(next_mode)
+	{
+	case MCU_MODE_EDITOR:
+		setEditorKeyboardFocus(true);
+		break;
+
+	case MCU_MODE_MIXER:
+		setMixerKeyboardFocus(true);
+		break;
+
+	case MCU_MODE_SEQUENCER:
+		setSequencerKeyboardFocus(true);
+		break;
+	}
+
+	show_banner_message_on_all_ports(get_mode_display_name(next_mode), MCU_MESSAGE_DURATION_MS);
 }
 
 static bool any_port_shows_mode(int mode)
@@ -835,7 +993,7 @@ static void set_fader_value(const FaderTarget &target, float fader)
 // for the current MCU port and focus/mouse context.
 static const int g_mcu_keybinding_button_notes[] = {
 	0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
-	0x32, 0x33, 0x34,
+	0x32, 0x33,
 	0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
 	0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
 	0x46, 0x47, 0x48, 0x49,
@@ -996,6 +1154,11 @@ static void sync_keybinding_leds(McuPort *port, int64_t now)
 	}
 }
 
+static void sync_focus_button_led(McuPort *port)
+{
+	send_button_led(port, 0x34, focus_switch_available() && !port->focus_button_pressed, &port->last_sent_focus_button);
+}
+
 static void sync_button_leds(McuPort *port, int fader, const FaderTarget &target)
 {
 	send_button_led(port, MCU_NOTE_MUTE + fader, get_target_mute(target), &port->last_sent_mute[fader]);
@@ -1054,6 +1217,61 @@ static void format_bars_and_beats(int64_t pos, char timecode[11])
 	timecode[10] = '\0';
 }
 
+static int mcu_seven_segment_code(char c)
+{
+	if (c >= 'a' && c <= 'z')
+		c -= 'a' - 'A';
+
+	return ((unsigned char)c) & 0x3f;
+}
+
+// The assignment/mode display shows what the V-Pots control. Radium does not
+// have separate encoder assignment modes, so show the current focus mode
+// instead. The display only has 7-segment characters, so the abbreviations are
+// sent as upper case. The mixer's M is made from both digits, since the single
+// 7-segment M glyph looks like an n.
+static void update_assignment_display(McuPort *port)
+{
+	if (port->output_port == NULL)
+		return;
+
+	const char *assignment;
+
+	switch(get_active_mode())
+	{
+	case MCU_MODE_SEQUENCER:
+		assignment = "SE";
+		break;
+	case MCU_MODE_MIXER:
+		// Two adjacent M glyphs form one large M.
+		assignment = "MM";
+		break;
+	case MCU_MODE_EDITOR:
+		assignment = "Ed";
+		break;
+	default:
+		assignment = "  ";
+		break;
+	}
+
+	// CC 0x4B is the leftmost digit of the assignment display, CC 0x4A is the
+	// digit to its right.
+	const int left = mcu_seven_segment_code(assignment[0]);
+	const int right = mcu_seven_segment_code(assignment[1]);
+
+	if (left != port->last_sent_assignment_display[0])
+	{
+		MIDIPORT_send_message(port->output_port, 0xb0, 0x4b, left);
+		port->last_sent_assignment_display[0] = left;
+	}
+
+	if (right != port->last_sent_assignment_display[1])
+	{
+		MIDIPORT_send_message(port->output_port, 0xb0, 0x4a, right);
+		port->last_sent_assignment_display[1] = right;
+	}
+}
+
 static void update_timecode_display(McuPort *port)
 {
 	if (port->output_port == NULL)
@@ -1074,9 +1292,15 @@ static void update_timecode_display(McuPort *port)
 		port->timecode_needs_full_update = true;
 	}
 
-	send_button_led(port, 0x35, show_bars_and_beats, &port->last_sent_timecode_button);
+	// The right display button has no LED on the X-Touch, but light it on
+	// controllers that do. The SMPTE/BEATS LEDs below show the actual mode.
+	send_button_led(port, 0x35, !port->timecode_button_pressed, &port->last_sent_timecode_button);
 	send_button_led(port, 0x71, !show_bars_and_beats, &port->last_sent_smpte_led);
 	send_button_led(port, 0x72, show_bars_and_beats, &port->last_sent_beats_led);
+
+	// The "rude solo" LED is the SOLO indicator in the display. It is lit while
+	// any instrument (and therefore any audio seqtrack) is soloed.
+	send_button_led(port, 0x73, atLeastOneInstrumentHasSolo(), &port->last_sent_rude_solo_led);
 
 	char timecode[11];
 
@@ -1291,6 +1515,7 @@ static void reset_target_pan(const FaderTarget &target)
 static int g_jog_moves_by_bars = -1;
 static int g_display_bars_and_beats = -1;
 static int g_editor_touch_selects_track = -1;
+static int g_reset_on_exit = -1;
 
 bool MCU_jog_moves_by_bars(void)
 {
@@ -1334,6 +1559,20 @@ void MCU_set_editor_touch_selects_track(bool doit)
 {
 	g_editor_touch_selects_track = doit ? 1 : 0;
 	SETTINGS_write_bool("mcu_editor_touch_selects_track", doit);
+}
+
+bool MCU_reset_on_exit(void)
+{
+	if (g_reset_on_exit < 0)
+		g_reset_on_exit = SETTINGS_read_bool("mcu_reset_on_exit", false) ? 1 : 0;
+
+	return g_reset_on_exit != 0;
+}
+
+void MCU_set_reset_on_exit(bool reset)
+{
+	g_reset_on_exit = reset ? 1 : 0;
+	SETTINGS_write_bool("mcu_reset_on_exit", reset);
 }
 
 static int g_editor_enabled = -1;
@@ -1998,6 +2237,103 @@ static void send_xtouch_colors(McuPort *port, const int colors[8])
 	MIDIPORT_send_sysex(port->output_port, sizeof(data), data);
 }
 
+// Write a single line of text to the main display. 'text' is ASCII and is
+// padded with spaces to the full 55 character width.
+static void send_display_message_line(McuPort *port, int line_number, const char *text)
+{
+	char line[56];
+
+	memset(line, ' ', 55);
+	line[55] = '\0';
+
+	const int len = R_MIN((int)strlen(text), 55);
+
+	if (len > 0)
+		memcpy(line, text, len);
+
+	send_display_line(port, line_number, line);
+}
+
+// Show 'line1' (and optionally 'line2') on the main display for 'msecs'
+// milliseconds. While the message is shown, the track panels are not updated,
+// so that the message is not overwritten immediately. The panels are redrawn
+// when the message expires.
+static void show_display_lines(McuPort *port, const char *line1, const char *line2, int msecs)
+{
+	if (port->output_port == NULL)
+		return;
+
+	send_display_message_line(port, 0, line1);
+	send_display_message_line(port, 1, line2 == NULL ? "" : line2);
+
+	// Light up the whole display with a white backlight while the message is
+	// shown. The normal colors are sent again when the message expires.
+	if (port->is_xtouch)
+	{
+		int colors[8] = {7, 7, 7, 7, 7, 7, 7, 7};
+		send_xtouch_colors(port, colors);
+	}
+
+	port->message_until = (int64_t)TIME_get_ms() + msecs;
+}
+
+// Turn off every LED on the device, also the LEDs Radium does not use itself,
+// so that nothing is left lit by a previous session or by another program.
+static void clear_all_leds(McuPort *port)
+{
+	if (port->output_port == NULL)
+		return;
+
+	for(int note=0 ; note<128 ; note++)
+		MIDIPORT_send_message(port->output_port, 0x90, note, 0);
+}
+
+// Blank the display, the timecode and assignment digits, the V-Pot LED rings,
+// the meters and the X-Touch strip colors, and turn off every LED.
+static void clear_surface(McuPort *port)
+{
+	if (port->output_port == NULL)
+		return;
+
+	send_display_message_line(port, 0, "");
+	send_display_message_line(port, 1, "");
+
+	// The two-character assignment display. 0x20 is a blank 7-segment glyph.
+	MIDIPORT_send_message(port->output_port, 0xb0, 0x4a, 0x20);
+	MIDIPORT_send_message(port->output_port, 0xb0, 0x4b, 0x20);
+
+	// The 10 timecode digits (CC 0x40 is the rightmost digit).
+	for(int i=0 ; i<10 ; i++)
+		MIDIPORT_send_message(port->output_port, 0xb0, 0x40 + i, 0x20);
+
+	for(int fader=0 ; fader<8 ; fader++)
+	{
+		// Mackie Control V-Pot LED rings use CC 0x30..0x37.
+		MIDIPORT_send_message(port->output_port, 0xb0, 0x30 + fader, 0);
+		port->last_sent_vpot[fader] = 0;
+	}
+
+	clear_meters(port);
+
+	if (port->is_xtouch)
+	{
+		// White strip backlight, like the device has when it is turned on.
+		int colors[8] = {7, 7, 7, 7, 7, 7, 7, 7};
+		send_xtouch_colors(port, colors);
+	}
+
+	// Park the faders at the bottom, like the device does when it is turned on.
+	for(int fader=0 ; fader<9 ; fader++)
+		send_fader(port, fader, 0);
+
+	clear_all_leds(port);
+
+	// The device no longer shows the track panels.
+	memset(port->last_line1, 0, sizeof(port->last_line1));
+	memset(port->last_line2, 0, sizeof(port->last_line2));
+	port->message_until = 0;
+}
+
 static void update_track_panels(McuPort *port, bool force, bool editor_mode, bool mixer_mode)
 {
 	char line1[56];
@@ -2154,15 +2490,30 @@ static radium::MidiOutputPort *open_output_port(McuPort *port)
 		}
 		port->last_sent_channel_left = -1;
 		port->last_sent_channel_right = -1;
+		port->last_sent_focus_button = -1;
+		port->focus_button_pressed = false;
 		port->last_sent_timecode_button = -1;
+		port->timecode_button_pressed = false;
 		port->last_sent_smpte_led = -1;
 		port->last_sent_beats_led = -1;
+		port->last_sent_rude_solo_led = -1;
+		port->last_sent_assignment_display[0] = -1;
+		port->last_sent_assignment_display[1] = -1;
 		port->last_timecode_update = -100000;
 		port->timecode_needs_full_update = true;
 		port->last_timecode_bars_and_beats = false;
 		memset(port->last_timecode, 0, sizeof(port->last_timecode));
 
+		// send_mcu_wakeup() and clear_all_leds() use port->output_port, which
+		// the caller sets from our return value, so set it here first.
+		port->output_port = output_port;
+
 		send_mcu_wakeup(port);
+
+		// The device may have been used by another program, and Radium does
+		// not manage every LED, so turn them all off. Radium then lights up
+		// the controls it uses again while processing the first messages.
+		clear_all_leds(port);
 	}
 
 	return output_port;
@@ -2257,6 +2608,10 @@ static void process_fader_message(McuPort *port, int byte1, int byte2, int byte3
 	if (fader > 8)
 		return;
 
+	// The fader was moved, so releasing it must not select its editor track.
+	if (fader < 8)
+		port->fader_touch_select[fader] = false;
+
 	const bool editor_mode = editor_mode_active();
 	const bool mixer_mode = mixer_mode_active();
 
@@ -2306,6 +2661,40 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 
 	if (velocity == 0)
 	{
+		// A fader was touched but not moved. Selecting its editor track is
+		// done here, on release, so that dragging a fader does not change the
+		// current editor track.
+		if (note >= 0x68 && note < 0x70)
+		{
+			const int fader = note - 0x68;
+
+			if (port->fader_touch_select[fader])
+			{
+				port->fader_touch_select[fader] = false;
+
+				FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
+
+				if (editor_mode_active() && target.editor_mode && MCU_editor_touch_selects_track())
+					selectTrack(target.tracknum, -1);
+			}
+
+			return;
+		}
+
+		if (note == 0x34 && port->focus_button_pressed)
+		{
+			port->focus_button_pressed = false;
+			sync_focus_button_led(port);
+			return;
+		}
+
+		if (note == 0x35 && port->timecode_button_pressed)
+		{
+			port->timecode_button_pressed = false;
+			send_button_led(port, 0x35, true, &port->last_sent_timecode_button);
+			return;
+		}
+
 		if (is_keybinding_button(note) && port->keybinding_led_pressed[note])
 		{
 			port->keybinding_led_pressed[note] = false;
@@ -2318,6 +2707,18 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 	if (MIDI_keybinding_grab_active())
 	{
 		API_has_grabbed_midi_keybinding(port->port_name->name, note);
+		return;
+	}
+
+	if (note == 0x34)
+	{
+		if (!port->focus_button_pressed && focus_switch_available())
+		{
+			port->focus_button_pressed = true;
+			send_button_led(port, 0x34, false, &port->last_sent_focus_button);
+			switch_focus();
+		}
+
 		return;
 	}
 
@@ -2462,14 +2863,17 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 			return;
 		}
 
-		// Touching a fader selects its editor track.
+		// Touching a fader selects its editor track, but only if the fader is
+		// released without being moved. Moving the fader cancels the selection
+		// (see process_fader_message), so that mixing does not change the
+		// current editor track.
 		if (note >= 0x68 && note < 0x70)
 		{
 			const int fader = note - 0x68;
 			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
 			if (target.editor_mode && MCU_editor_touch_selects_track())
-				selectTrack(target.tracknum, -1);
+				port->fader_touch_select[fader] = true;
 
 			return;
 		}
@@ -2502,11 +2906,21 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 	}
 
 	// The right button beside the main display toggles between SMPTE
-	// timecode and bars and beats. The left button is a normal button and can
-	// be assigned as a keybinding.
+	// timecode and bars and beats.
 	if (note == 0x35)
 	{
-		MCU_set_display_bars_and_beats(!MCU_display_bars_and_beats());
+		if (!port->timecode_button_pressed)
+		{
+			port->timecode_button_pressed = true;
+			send_button_led(port, 0x35, false, &port->last_sent_timecode_button);
+
+			const bool show_bars_and_beats = !MCU_display_bars_and_beats();
+
+			MCU_set_display_bars_and_beats(show_bars_and_beats);
+
+			show_banner_message_on_all_ports(show_bars_and_beats ? "Bars + Beats" : "SMPTE", MCU_MESSAGE_DURATION_MS);
+		}
+
 		return;
 	}
 
@@ -2578,6 +2992,22 @@ static void drain_messages(void)
 	}
 }
 
+// Update the track panels, unless a status message is currently shown on the
+// main display. Once the message has expired, the panels are redrawn from
+// scratch, since the device still displays the message text.
+static void maybe_update_track_panels(McuPort *port, int64_t now, bool editor_mode, bool mixer_mode)
+{
+	if (port->message_until > 0 && now < port->message_until)
+		return;
+
+	if (now - port->last_panel_update < 200)
+		return;
+
+	port->last_panel_update = now;
+	update_track_panels(port, port->panels_need_full_update, editor_mode, mixer_mode);
+	port->panels_need_full_update = false;
+}
+
 static void process_port(McuPort *port, bool sequencer_has_focus)
 {
 	const int64_t now = (int64_t)TIME_get_ms();
@@ -2591,12 +3021,24 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 		return;
 	}
 
+	// The main display still shows a status message, but it has expired. The
+	// panels must be redrawn, also when no track panel update happens below
+	// (for instance if no mode is enabled).
+	if (port->message_until > 0 && now >= port->message_until)
+	{
+		port->message_until = 0;
+		port->panels_need_full_update = true;
+		port->last_panel_update = -100000;
+	}
+
 	// Global controls, such as the transport buttons, should light up as soon
 	// as the MCU device is detected, independently of sequencer keyboard focus.
 	sync_transport_leds(port);
 	sync_bank_leds(port, editor_mode_active(), mixer_mode_active());
 	sync_keybinding_leds(port, now);
+	sync_focus_button_led(port);
 	update_timecode_display(port);
+	update_assignment_display(port);
 
 	{
 		FaderTarget master_target = get_fader_target(8, 0, false, false);
@@ -2665,12 +3107,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 				process_target_meter(port, fader, target, update_meters);
 			}
 
-			if (now - port->last_panel_update >= 200)
-			{
-				port->last_panel_update = now;
-				update_track_panels(port, port->panels_need_full_update, false, true);
-				port->panels_need_full_update = false;
-			}
+			maybe_update_track_panels(port, now, false, true);
 
 			return;
 		}
@@ -2726,12 +3163,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 				process_target_meter(port, fader, target, update_meters);
 			}
 
-			if (now - port->last_panel_update >= 200)
-			{
-				port->last_panel_update = now;
-				update_track_panels(port, port->panels_need_full_update, true, false);
-				port->panels_need_full_update = false;
-			}
+			maybe_update_track_panels(port, now, true, false);
 		}
 		else
 		{
@@ -2789,12 +3221,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 		process_target_meter(port, fader, target, update_meters);
 	}
 
-	if (now - port->last_panel_update >= 200)
-	{
-		port->last_panel_update = now;
-		update_track_panels(port, port->panels_need_full_update, false, false);
-		port->panels_need_full_update = false;
-	}
+	maybe_update_track_panels(port, now, false, false);
 
 	sync_transport_leds(port);
 }
@@ -2845,13 +3272,41 @@ void MCU_remove_port(const char *port_name_c)
 	}
 }
 
+void MCU_shut_down(void)
+{
+	const bool reset = MCU_reset_on_exit();
+
+	for(McuPort *port : g_ports)
+	{
+		if (port->output_port == NULL)
+			continue;
+
+		if (reset)
+			clear_surface(port);
+
+		MIDIPORT_close_output(port->output_port);
+		port->output_port = NULL;
+	}
+
+	for(McuPort *port : g_ports)
+		delete port;
+
+	g_ports.clear();
+}
+
 void MCU_recalibrate_faders(void)
 {
 	uint8_t data[] = {0xf0, 0x00, 0x00, 0x66, 0x14, 0x09, 0x00, 0xf7};
 
 	for(McuPort *port : g_ports)
+	{
 		if (port->output_port != NULL)
 			MIDIPORT_send_sysex(port->output_port, sizeof(data), data);
+	}
+
+	// This is called from the preferences dialog, so the status message must be
+	// shown from the main thread, where the MCU port state is otherwise used.
+	THREADING_run_on_main_thread_async([]{ show_message_on_all_ports("Recalibrate faders", NULL); });
 }
 
 void MCU_call_very_often(void)

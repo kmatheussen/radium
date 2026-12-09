@@ -16,6 +16,9 @@ extern void MCU_remove_port(const char *port_name);
 extern void MCU_call_very_often(void);
 extern void MCU_recalibrate_faders(void);
 
+// Called once during program shutdown, before the MIDI ports are closed.
+extern void MCU_shut_down(void);
+
 // Called when keyboard focus changes.
 extern void MCU_set_sequencer_has_focus(bool has_focus);
 extern void MCU_set_editor_has_focus(bool has_focus);
@@ -28,6 +31,8 @@ extern bool MCU_display_bars_and_beats(void);
 extern void MCU_set_display_bars_and_beats(bool show_bars_and_beats);
 extern bool MCU_editor_touch_selects_track(void);
 extern void MCU_set_editor_touch_selects_track(bool doit);
+extern bool MCU_reset_on_exit(void);
+extern void MCU_set_reset_on_exit(bool reset);
 
 // Whether the MCU controls are enabled for the different keyboard focus modes.
 extern bool MCU_editor_enabled(void);

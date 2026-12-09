@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <math.h>
 #include <string.h>
 
+#include <limits>
 #include <map>
 
 #define DONT_SET_USING_JUCE_NAMESPACE 1
@@ -1938,13 +1939,8 @@ static int RT_get_audio_tail_length(const struct SoundPlugin *plugin){
     
     // "[return value]: tail size (for example the reverb time of a reverb plug-in); 0 is default (return 1 for 'no tail')"
 
-	int tail;
-	
 	int pos = CRASHREPORTER_set_plugin_name(plugin->type->name);
-	{
-		aeffect->dispatcher(aeffect, effGetTailSize,
-							0, 0, 0, 0);
-	}
+	int tail = aeffect->dispatcher(aeffect, effGetTailSize, 0, 0, 0, 0);
 	CRASHREPORTER_unset_plugin_name(pos);
     
     if (tail==0)
@@ -1957,7 +1953,25 @@ static int RT_get_audio_tail_length(const struct SoundPlugin *plugin){
     
   } else {
 
-    return ceil(instance->getTailLengthSeconds()*MIXER_get_sample_rate()); // FIX: check if getTailLengthSeconds() can return infinite.
+    // See the return value convention documented for RT_get_audio_tail_length in SoundPlugin.h.
+    double tail_seconds = instance->getTailLengthSeconds();
+
+    if (isinf(tail_seconds))
+      return -2; // i.e. infinite tail. Never auto-suspend.
+
+    // A negative value means that the plugin was not able to report the tail length.
+    // (e.g. LV2, which has no mechanism for reporting it)
+    if (isnan(tail_seconds) || tail_seconds < 0)
+      return -1; // i.e. unable to report. Use the default tail length instead.
+
+    double tail_frames = ceil(tail_seconds*MIXER_get_sample_rate());
+
+    // Avoid undefined behavior in the double -> int conversion if a plugin reports
+    // an absurdly long, but finite, tail.
+    if (tail_frames > std::numeric_limits<int>::max())
+      return std::numeric_limits<int>::max();
+
+    return tail_frames;
     
   }
 }
@@ -3190,16 +3204,31 @@ bool JUCE_native_gui_grabs_keyboard(void){
   return g_num_visible_plugin_windows > 0 && g_vst_grab_keyboard;
 }
 
-char *JUCE_download(const char *url_url){
+char *JUCE_download_with_headers(const char *url_url, const char *headers){
   juce::URL url(url_url);
-  
-  juce::String text =
-    url
-    //    .withParameter("C", "M")
-    //  .withParameter("O", "D")
-    .readEntireTextStream();
+
+  juce::String text;
+
+  if (headers != NULL && headers[0] != '\0') {
+    auto options =
+      juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+      .withExtraHeaders(headers);
+
+    if (auto stream = url.createInputStream(options)) // [NO_IF_=_WARNING]
+      text = stream->readEntireStreamAsString();
+  } else {
+    text =
+      url
+      //    .withParameter("C", "M")
+      //  .withParameter("O", "D")
+      .readEntireTextStream();
+  }
 
   return strdup(text.toRawUTF8());
+}
+
+char *JUCE_download(const char *url_url){
+  return JUCE_download_with_headers(url_url, NULL);
 }
 
 bool JUCE_current_thread_is_message_thread(void){

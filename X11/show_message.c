@@ -5,15 +5,18 @@
   radium failed to start (for instance when a system library such as
   libxcb-cursor is missing), even when Qt itself can't be started.
 
-  Usage: radium_show_message <line> [line]...
+  Usage: radium_show_message [--copy <text>] <line> [line]...
 
   The message is printed to stderr instead if the display can't be opened.
 
   The message can be copied to the clipboard (CLIPBOARD and PRIMARY)
-  either by clicking the "Copy" button or by pressing Ctrl+C. A small
-  background process keeps serving the clipboard after this program
-  exits, since the X server only keeps the data as long as its owner
-  stays connected.
+  either by clicking the "Copy" button or by pressing Ctrl+C. If
+  "--copy <text>" is supplied, only <text> is copied. Otherwise all the
+  displayed lines are copied.
+
+  A small background process keeps serving the clipboard after this
+  program exits, since the X server only keeps the data as long as its
+  owner stays connected.
 */
 
 #include <stdio.h>
@@ -44,6 +47,7 @@ typedef struct {
   int font_height;
   char **lines;
   int num_lines;
+  const char *copy_text; /* if non-NULL, only this text is copied */
   int width;
   int height;
   int ok_x, ok_y, ok_w, ok_h;
@@ -183,22 +187,29 @@ static void run_clipboard_owner(const char *text, int text_len){
   }
 }
 
-static void do_copy(MessageWindow *mw){
+/* Returns a newly allocated string containing the text to copy, and sets
+   *text_len to its length. If mw->copy_text is set, that text is used.
+   Otherwise all the displayed lines are joined with '\n'. */
+static char *create_copy_text(const MessageWindow *mw, int *text_len){
   int i;
   int total = 0;
   char *text;
   char *p;
-  pid_t pid;
 
-  if (mw->copied)
-    return;
+  if (mw->copy_text != NULL){
+    *text_len = (int)strlen(mw->copy_text);
+    text = malloc((size_t)(*text_len > 0 ? *text_len : 1));
+    if (text != NULL)
+      memcpy(text, mw->copy_text, (size_t)*text_len);
+    return text;
+  }
 
   for(i = 0 ; i < mw->num_lines ; i++)
     total += (int)strlen(mw->lines[i]) + 1; /* +1 for the '\n' separator */
 
   text = malloc((size_t)(total > 0 ? total : 1));
   if (text == NULL)
-    return;
+    return NULL;
 
   p = text;
   for(i = 0 ; i < mw->num_lines ; i++){
@@ -210,6 +221,23 @@ static void do_copy(MessageWindow *mw){
 
   if (total > 0)
     p[-1] = '\0'; /* replace the trailing '\n' with '\0' */
+
+  *text_len = total > 0 ? total - 1 : 0;
+
+  return text;
+}
+
+static void do_copy(MessageWindow *mw){
+  int text_len;
+  char *text;
+  pid_t pid;
+
+  if (mw->copied)
+    return;
+
+  text = create_copy_text(mw, &text_len);
+  if (text == NULL)
+    return;
 
   pid = fork();
   if (pid == 0){
@@ -228,7 +256,7 @@ static void do_copy(MessageWindow *mw){
 
     setsid();
 
-    run_clipboard_owner(text, total > 0 ? total - 1 : 0); /* never returns */
+    run_clipboard_owner(text, text_len); /* never returns */
   }
 
   free(text);
@@ -250,19 +278,29 @@ int main(int argc, char **argv){
   int max_text_width = 0;
   int buttons_width;
   int copied_width;
+  int first_line = 1;
   int i;
   int ret = 0;
   
-  if (argc < 2){
-    fprintf(stderr, "Usage: radium_show_message <line> [line]...\n");
+  memset(&mw, 0, sizeof(mw));
+
+  if (argc >= 2 && strcmp(argv[1], "--copy") == 0){
+    if (argc < 4){
+      fprintf(stderr, "Usage: radium_show_message [--copy <text>] <line> [line]...\n");
+      return 1;
+    }
+    mw.copy_text = argv[2];
+    first_line = 3;
+  }
+
+  if (first_line >= argc){
+    fprintf(stderr, "Usage: radium_show_message [--copy <text>] <line> [line]...\n");
     return 1;
   }
 
-  memset(&mw, 0, sizeof(mw));
-
   mw.dpy = XOpenDisplay(NULL);
   if (mw.dpy == NULL){
-    for(i = 1 ; i < argc ; i++)
+    for(i = first_line ; i < argc ; i++)
       fprintf(stderr, "%s\n", argv[i]);
     return 1;
   }
@@ -281,8 +319,8 @@ int main(int argc, char **argv){
   }
 
   mw.font_height = mw.font->ascent + mw.font->descent;
-  mw.num_lines = argc - 1;
-  mw.lines = &argv[1];
+  mw.num_lines = argc - first_line;
+  mw.lines = &argv[first_line];
 
   line_spacing = mw.font_height + LINE_SPACING_EXTRA;
 

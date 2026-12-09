@@ -121,6 +121,7 @@ extern LANGSPEC DEFINE_ATOMIC(bool, g_show_cpu_usage_in_mixer);
 
 extern LANGSPEC void MW_set_rotate(float rotate);
 extern LANGSPEC void MW_update_mixer_widget(bool update_current_button);
+extern LANGSPEC void MW_update_mixer_strip_width_buttons(void);
 extern LANGSPEC void MW_disable_include_instrument_checkbox(void);
 extern LANGSPEC void MW_enable_include_instrument_checkbox(void);
 #if USE_QT4

@@ -290,6 +290,45 @@ void GFX_AddMenuMenu(const char *name, QMenu *mymenu){
   add_menu_menu(name, mymenu, false);
 }
 
+void GFX_ClearMainMenus(void){
+  R_ASSERT_RETURN_IF_FALSE(g_main_menu_bar != NULL);
+
+  auto remove_actions = [](QMenuBar *bar){
+    if (bar != NULL) {
+      const auto actions = bar->actions();
+      for (QAction *action : actions)
+        bar->removeAction(action);
+    }
+  };
+
+  remove_actions(g_main_menu_bar);
+  remove_actions(g_main_menu_bar_right);
+
+  // These menus are not owned by the menu bar. Delete them after the current
+  // event loop iteration, when they are no longer referenced by the menu bars.
+  for (QMenu *menu : g_all_menus)
+    menu->deleteLater();
+  g_all_menus.clear();
+
+  // Go back to the root menu level, so the menus can be built again.
+  if (current_menu != NULL) {
+    while (current_menu->up != NULL) {
+      struct Menues *up = current_menu->up;
+      V_free(current_menu);
+      current_menu = up;
+    }
+    current_menu->menu = NULL;
+    current_menu->base = g_main_menu_bar;
+  }
+
+  // On macOS, redistribute the menus for a display notch after the menus have
+  // been rebuilt (the rebuild happens synchronously after this call).
+  QTimer::singleShot(0, []{
+    if (g_main_window != NULL)
+      update_main_menu_notch_gap(g_main_window->isFullScreen());
+  });
+}
+
 void GFX_AddMenuMenu(struct Tracker_Windows *tvisual, const char *name, const char *command){
   add_menu_menu(name, new MyMenu(), true);
 }

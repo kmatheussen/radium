@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "../api/api_gui_proc.h"
 #include "../api/api_proc.h"
+#include "../common/instruments_proc.h"
 #include "../windows/W_Keyboard_proc.h"
 
 #include "Qt_MyQScrollBar.hpp"
@@ -226,7 +227,7 @@ public:
 };
 
 #define QGraphicsView MyQGraphicsView
-#include "Qt_mixer_widget.h"
+#include "uQt_mixer_widget.h"
 
 #include "mQt_mixer_direction_menu_callbacks.h"
 
@@ -235,6 +236,19 @@ extern EditorWidget *g_editor;
 
 class Mixer_widget;
 static Mixer_widget *g_mixer_widget2;
+
+static bool all_mixer_strips_have_width(bool wide){
+  struct Instruments *audio_instrument = get_audio_instrument();
+  if (audio_instrument==NULL)
+    return false; // Happens during initialization.
+
+  VECTOR_FOR_EACH(struct Patch *, patch, &audio_instrument->patches){
+    if (patch->wide_mixer_strip != wide)
+      return false;
+  }END_VECTOR_FOR_EACH;
+
+  return true;
+}
 
 class Mixer_widget : public QWidget, public Ui::Mixer_widget, radium::Timer{
   Q_OBJECT
@@ -340,6 +354,8 @@ class Mixer_widget : public QWidget, public Ui::Mixer_widget, radium::Timer{
     int icon_button_width = R_MAX(15, fontMetrics().height() * 1.25);
     widen_all_strips->setFixedWidth(icon_button_width);
     narrow_all_strips->setFixedWidth(icon_button_width);
+
+    update_widen_narrow_buttons();
   }
 
   void enterEvent(QEnterEvent *event) override {
@@ -659,7 +675,17 @@ public:
   }
   */
 
+  void update_widen_narrow_buttons(void){
+    bool all_wide = all_mixer_strips_have_width(true);
+    bool all_narrow = all_mixer_strips_have_width(false);
+
+    widen_all_strips->setEnabled(!all_wide);
+    narrow_all_strips->setEnabled(!all_narrow);
+  }
+
   void updateWidgets(void){
+    update_widen_narrow_buttons();
+
     if (_mixer_strips_gui >= 0){
 
       int new_num_rows = gui_getNumRowsInMixerStrips(_mixer_strips_gui);
@@ -943,10 +969,12 @@ public slots:
 
   void on_widen_all_strips_pressed(){
     S7CALL2(void_void,"FROM_C-make-all-mixer-strips-wide");
+    update_widen_narrow_buttons();
   }
 
   void on_narrow_all_strips_pressed(){
     S7CALL2(void_void,"FROM_C-make-all-mixer-strips-narrow");
+    update_widen_narrow_buttons();
   }
 
   void on_ratio13_toggled(bool val){
@@ -1053,7 +1081,13 @@ void MW_set_rotate(float rotate){
 
 void MW_update_mixer_widget(bool update_current_button){
   g_mixer_widget2->update_ab_buttons(update_current_button);
+  g_mixer_widget2->update_widen_narrow_buttons();
   g_mixer_widget2->update();
+}
+
+void MW_update_mixer_strip_width_buttons(void){
+  if (g_mixer_widget2 != NULL)
+    g_mixer_widget2->update_widen_narrow_buttons();
 }
 
 void MW_disable_include_instrument_checkbox(void){

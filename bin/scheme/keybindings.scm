@@ -274,8 +274,9 @@
   (define cached (*displayable-keybindings1-cache* command))
   (if cached
       cached
-      (let ((ret (remove-duplicates-in-sorted-list equal?  ;; call remove-duplicates again since merge-keybindings may have merged into several equal keybindings
-                                                    (merge-keybindings (get-keybindings-from-command-without-focus-and-mouse command)))))
+      (let ((ret (keep displayable-keybinding-keys?
+                       (remove-duplicates-in-sorted-list equal?  ;; call remove-duplicates again since merge-keybindings may have merged into several equal keybindings
+                                                         (merge-keybindings (get-keybindings-from-command-without-focus-and-mouse command))))))
         (set! (*displayable-keybindings1-cache* command) ret)
         ret)))
 
@@ -433,15 +434,34 @@
 (define (midi-device-token? key)
   (string-starts-with? key "MIDI_DEVICE_"))
 
+(define (valid-midi-note-token? token)
+  (define note-string (string-drop token (string-length "MIDI_NOTE_")))
+  (and (> (string-length note-string) 0)
+       (let loop ((i 0))
+         (if (= i (string-length note-string))
+             (let ((notenum (string->number note-string)))
+               (and notenum
+                    (>= notenum 0)
+                    (<= notenum 127)))
+             (and (char>=? (string-ref note-string i) #\0)
+                  (char<=? (string-ref note-string i) #\9)
+                  (loop (+ i 1)))))))
+
+(define (displayable-keybinding-keys? keys)
+  (not (find-first keys (lambda (key)
+                          (and (midi-note-token? key)
+                               (not (valid-midi-note-token? key)))))))
+
 (define (get-displayable-midi-key keys)
   (define note-token (find-first keys midi-note-token?))
   (define device-token (find-first keys midi-device-token?))
-  (if note-token
-      (<-> "Note "
-           (string-drop note-token (string-length "MIDI_NOTE_"))
-           (if device-token
-               (<-> " on \"" (percent-decode (string-drop device-token (string-length "MIDI_DEVICE_"))) "\"")
-               ""))
+  (if (and note-token
+           (valid-midi-note-token? note-token))
+      (let ((notenum (string->number (string-drop note-token (string-length "MIDI_NOTE_")))))
+        (<-> (<ra> :get-note-name3 notenum)
+             (if device-token
+                 (<-> " on \"" (percent-decode (string-drop device-token (string-length "MIDI_DEVICE_"))) "\"")
+                 "")))
       #f))
 
 (define (get-displayable-keybinding2 keys)
@@ -462,6 +482,7 @@
   (define focus-keys (getit "FOCUS_"))
   (define mouse-keys (getit "MOUSE_"))
   (define midi-key (get-displayable-midi-key keys))
+  (define invalid-midi-key (not (displayable-keybinding-keys? keys)))
   (define qualifier-keys
     (if midi-key
         (remove (lambda (key)
@@ -473,17 +494,19 @@
     (or midi-key
         (get-key-name (car keys))))
 
-  (string-join (append (if (null? focus-keys)
-                           '()
-                           (list (<-> (string-join focus-keys " or ")
-                                      " has keyboard focus")))
-                       (if (null? mouse-keys)
-                           '()
-                           (list (<-> "Mouse pointer inside the "
-                                      (string-join mouse-keys " or the "))))
-                       (map ra:get-qualifier-name qualifier-keys)
-                       (list main-key))
-               " + "))
+  (if invalid-midi-key
+      #f
+      (string-join (append (if (null? focus-keys)
+                               '()
+                               (list (<-> (string-join focus-keys " or ")
+                                          " has keyboard focus")))
+                           (if (null? mouse-keys)
+                               '()
+                               (list (<-> "Mouse pointer inside the "
+                                          (string-join mouse-keys " or the "))))
+                           (map ra:get-qualifier-name qualifier-keys)
+                           (list main-key))
+                   " + ")))
 
 #!!
 (get-displayable-keybinding2 (list "F2" "CTRL_L" "FOCUS_EDITOR" "FOCUS_MIXER"))
@@ -502,8 +525,9 @@
           (remove-focus-and-mouse-from-keys qualifiers))))
      
 (define (get-displayable-keybindings command)
-  (map get-displayable-keybinding2
-       (get-displayable-keybindings1 command)))
+  (keep identity
+        (map get-displayable-keybinding2
+             (get-displayable-keybindings1 command))))
 
 (define (get-displayable-keybinding-from-keybinding keybinding)
   (get-displayable-keybinding2 (remove-focus-and-mouse-from-keybinding keybinding)))
@@ -953,7 +977,9 @@ Examples:
                                                     "  <td></td>\n"
                                                     (<-> "  <td> <font color=\"green\">" (string-join (cdr splitted) " ") " </font> </td>\n"))                                                
                                                 "</tr>"))
-                                         (prepared :keybindings))))
+                                         (keep (lambda (keybinding)
+                                                 (displayable-keybinding-keys? (string-split keybinding #\space)))
+                                               (prepared :keybindings)))))
                        keybindings))
        
        "</table>\n"))
@@ -969,7 +995,9 @@ Examples:
                                           :focus-editor     ;; is ignored if command already has keybinding. Then it will use those keybindings.
                                           :focus-mixer      ;; (same)
                                           :focus-sequencer  ;; (same)
-                                          :ra-funcname-is-in-python-format)
+                                          :ra-funcname-is-in-python-format
+                                          :additional-binding #f ;; If true, keep the keybindings the command already has.
+                                          :replace-keybindings '()) ;; Keybindings to remove before adding the new one. The command's other keybindings are kept.
   
   (define python-ra-funcname (if ra-funcname-is-in-python-format
                                  ra-funcname
@@ -1043,8 +1071,26 @@ Examples:
     ;;(define existing-command (<ra> :get-keybinding-from-keys (add-qualifier-to-keybinding keybinding (get-a-mouse-key))))
     
     (c-display "KEYBINDING2:" keybinding ". Existing:" existing-commands ". mouse:" (get-a-mouse-key))
+
+    (define replace? (and replace-keybindings
+                          (not (null? replace-keybindings))))
+
+    ;; When creating an additional keybinding or replacing an existing one,
+    ;; being bound to this command already is not a conflict.
+    (when (or additional-binding replace?)
+      (set! existing-commands
+            (remove (lambda (prepared)
+                      (string=? (prepared :command) command))
+                    existing-commands)))
     
     (define (setit!)
+      (when replace?
+        (for-each (lambda (keybinding-to-remove)
+                    (<ra> :remove-keybinding-from-conf-file
+                          keybinding-to-remove
+                          python-ra-funcname
+                          (map get-python-arg-string args)))
+                  replace-keybindings))
       (<ra> :add-keybinding-to-conf-file keybinding python-ra-funcname (map get-python-arg-string args)))
     
     (if (null? existing-commands)
@@ -1105,12 +1151,51 @@ Examples:
 
 !!#
 
+;; Returns the merged keybinding (an element of get-displayable-keybindings1)
+;; whose display string is `display`, or #f.
+(define (get-merged-keybinding-from-display keybindings display)
+  (find-first keybindings
+              (lambda (keys)
+                (let ((keys-display (get-displayable-keybinding2 keys)))
+                  (and keys-display
+                       (string=? keys-display display))))))
+
+;; A merged keybinding can contain "CTRL", "ALT" or "SHIFT" when both the left
+;; and the right qualifier are used. Expand it back to the actual qualifiers.
+(define (expand-merged-keybinding keys)
+  (cond ((null? keys)
+         (list '()))
+        (else
+         (let* ((key (car keys))
+                (rest (expand-merged-keybinding (cdr keys)))
+                (mergable (find-first *mergable-qualifiers*
+                                      (lambda (info)
+                                        (string=? (info :to) key)))))
+           (if mergable
+               (append (map (lambda (k) (cons (mergable :left) k)) rest)
+                       (map (lambda (k) (cons (mergable :right) k)) rest))
+               (map (lambda (k) (cons key k)) rest))))))
+
+(define (merged-keybinding->raw-keybindings keys)
+  (map (lambda (keys)
+         (string-join keys " "))
+       (expand-merged-keybinding keys)))
+
+(define (get-raw-keybindings-from-display command display)
+  (define merged (get-merged-keybinding-from-display
+                  (get-displayable-keybindings1 command)
+                  display))
+  (and merged
+       (merged-keybinding->raw-keybindings merged)))
+
 (delafina (get-keybinding-configuration-popup-menu-entries :ra-funcname
                                                            :args '()
                                                            :focus-keybinding ;; Can be either FOCUS_EDITOR, FOCUS_MIXER, FOCUS_SEQUENCER, a combination of those (separate them with space), or an empty string (all). If not set, it will be set automatically from where gui-or-area is placed. It will be set automatically when the user right-clicks so you don't have to set parent gui before calling this function. If gui-or-area is not set, current focus will be used.
                                                            :gui-or-area ;; if this one is set, and focus-keybinding is #f, focus-keybinding will be set automatically from gui-or-area.
                                                            :ra-funcname-is-in-python-format
                                                            :display-name ;; Optional name to show in the menu instead of the technical function name and arguments.
+                                                           :selected-display-keybinding 'use-primary ;; The keybinding belonging to the menu entry that was right-clicked. If explicitly set to #f, removing is considered a bug.
+                                                           :list-all-keybindings #t ;; List all keybindings in separate sections. Used for all GUI elements that have no per-keybinding menu rows. Menu entries explicitly set this to #f.
                                                            )
 
   (when (and (not ra-funcname-is-in-python-format)
@@ -1127,11 +1212,13 @@ Examples:
                                  ra-funcname
                                  (get-python-ra-funcname ra-funcname)))
   
-  (define command (or display-name
-                      (<-> python-ra-funcname
-                           (apply <-> (map (lambda (arg)
-                                             (<-> " " (get-python-arg-string arg)))
-                                           args)))))
+  (define python-command
+    (<-> python-ra-funcname
+         (apply <-> (map (lambda (arg)
+                           (<-> " " (get-python-arg-string arg)))
+                         args))))
+
+  (define command (or display-name python-command))
 
   (when (not (string? focus-keybinding))
     (if (not (<ra> :release-mode))
@@ -1150,36 +1237,107 @@ Examples:
                                  (else
                                   "FOCUS_EDITOR FOCUS_MIXER FOCUS_SEQUENCER"))))
                                  
-  (define keybinding (get-displayable-keybinding ra-funcname args ra-funcname-is-in-python-format))
+  (define primary-keybinding (get-displayable-keybinding ra-funcname args ra-funcname-is-in-python-format))
+  (define keybinding (if (and (string? selected-display-keybinding)
+                              (not (string=? selected-display-keybinding "")))
+                         selected-display-keybinding
+                         primary-keybinding))
   (define has-keybinding (not (string=? keybinding "")))
 
+  (define (grab-keybinding! raw-keybindings additional-binding)
+    (FROM_C-request-grab-keybinding :ra-funcname ra-funcname
+                                    :args args
+                                    :focus-editor (string-contains? focus-keybinding "FOCUS_EDITOR")
+                                    :focus-mixer (string-contains? focus-keybinding "FOCUS_MIXER")
+                                    :focus-sequencer (string-contains? focus-keybinding "FOCUS_SEQUENCER")
+                                    :ra-funcname-is-in-python-format ra-funcname-is-in-python-format
+                                    :additional-binding additional-binding
+                                    :replace-keybindings (or raw-keybindings '())))
+
+  (define (remove-keybindings! raw-keybindings)
+    (when raw-keybindings
+      (for-each (lambda (keybinding-to-remove)
+                  (<ra> :remove-keybinding-from-conf-file
+                        keybinding-to-remove
+                        python-ra-funcname
+                        (map get-python-arg-string args)))
+                raw-keybindings)))
+
+  (define (get-single-keybinding-popup-entries)
+    (define selected-raw-keybindings
+      (cond ((eq? selected-display-keybinding 'use-primary)
+             (get-raw-keybindings-from-display python-command primary-keybinding))
+            ((and (string? selected-display-keybinding)
+                  (not (string=? selected-display-keybinding "")))
+             (get-raw-keybindings-from-display python-command selected-display-keybinding))
+            (else
+             #f)))
+
+    (define (change-or-add!)
+      (cond (has-keybinding
+             (if selected-raw-keybindings
+                 (grab-keybinding! selected-raw-keybindings #f)
+                 ;; We don't know which keybinding was right-clicked.
+                 ;; That's a bug, so don't change anything.
+                 (assert #f)))
+            (else
+             (grab-keybinding! #f #f))))
+
+    (define (remove!)
+      (if selected-raw-keybindings
+          (remove-keybindings! selected-raw-keybindings)
+          ;; We don't know which keybinding was right-clicked.
+          ;; That's a bug, so don't remove anything.
+          (assert #f)))
+
+    (define (create-additional!)
+      (grab-keybinding! #f #t))
+
+    (if has-keybinding
+        (list
+         (<-> "Change keybinding \"" keybinding "\"...")
+         change-or-add!
+         (<-> "Remove keybinding \"" keybinding "\"")
+         remove!
+         "--------"
+         "Create additional keybinding"
+         create-additional!)
+        (list
+         "Add keybinding"
+         change-or-add!)))
+
+  (define (get-all-keybindings-popup-entries)
+    (define bindings (keep (lambda (keys)
+                             (get-displayable-keybinding2 keys))
+                           (get-displayable-keybindings1 python-command)))
+    (cons (<-> "-------\"" command "\"")
+          (if (null? bindings)
+              (list "Add keybinding"
+                    (lambda ()
+                      (grab-keybinding! #f #f)))
+              (append
+               (apply append
+                      (map (lambda (keys)
+                             (define display (get-displayable-keybinding2 keys))
+                             (define raw-keybindings (merged-keybinding->raw-keybindings keys))
+                             (list
+                              (<-> "Change keybinding \"" display "\"...")
+                              (lambda ()
+                                (grab-keybinding! raw-keybindings #f))
+                              (<-> "Remove keybinding \"" display "\"")
+                              (lambda ()
+                                (remove-keybindings! raw-keybindings))
+                              "-------"))
+                           bindings))
+               (list "Create additional keybinding"
+                     (lambda ()
+                       (grab-keybinding! #f #t)))))))
+
   ;;(c-display "------------KEYBINDING:" keybinding)
-  
-  (list (if has-keybinding
-            (<-> "Change keybinding for \"" command "\"... (Now: " keybinding ")")
-            (<-> "Add keybinding for \"" command "\"..."))
-        (lambda ()
 
-          (c-display "========================  focus-keybindign: " focus-keybinding)
-  
-
-          (define focus-editor (string-contains? focus-keybinding "FOCUS_EDITOR"))
-          (define focus-mixer (string-contains? focus-keybinding "FOCUS_MIXER"))
-          (define focus-sequencer (string-contains? focus-keybinding "FOCUS_SEQUENCER"))
-          (FROM_C-request-grab-keybinding ra-funcname args focus-editor focus-mixer focus-sequencer ra-funcname-is-in-python-format))
-        (if has-keybinding
-            (list 
-             "Remove the keybinding"
-             (lambda ()
-               (<ra> :remove-keybinding-from-conf-file
-                     (let ((keybinding (last (get-keybindings-from-command-without-focus-and-mouse (get-keybindings-command python-ra-funcname args)))))
-                       (define ret (add-qualifier-to-keybinding keybinding focus-keybinding))
-                       (c-display "RET:" ret)
-                       ret)
-                     python-ra-funcname
-                     (map get-python-arg-string args))
-               (c-display "removing")))
-            '())))
+  (if list-all-keybindings
+      (get-all-keybindings-popup-entries)
+      (get-single-keybinding-popup-entries)))
 
 (delafina (add-keybinding-configuration-to-gui :gui-or-area
                                                :ra-funcname
@@ -1194,7 +1352,7 @@ Examples:
                                                                      :args args
                                                                      :focus-keybinding focus-keybinding
                                                                      :gui-or-area gui-or-area)
-                    "-------------"
+                    "-------"
                     "Help keybindings" show-keybinding-help-window
                     ))
     #f)

@@ -13,10 +13,31 @@ THIS_DIR="$(dirname "$(readlink -f "$0")")"
 # when the user double-clicks the AppImage icon and a system library such as
 # libxcb-cursor is missing). The message is also printed to stdout, so it's
 # visible when radium is started from a terminal.
+#
+# If the first argument is "--copy", the following argument is copied to the
+# clipboard instead of the whole message. This is used to give the user only
+# the install instructions when they click "Copy to clipboard".
 show_error_message() {
+    local copy_text=""
+    local has_copy_text=0
+
+    if [[ "$1" == "--copy" ]] ; then
+        if [[ $# -lt 2 ]] ; then
+            echo "show_error_message: --copy requires a text argument" >&2
+            exit 1
+        fi
+        copy_text="$2"
+        has_copy_text=1
+        shift 2
+    fi
+
     printf '%s\n' "$@"
     if [[ -x "$THIS_DIR"/radium_show_message ]] ; then
-        "$THIS_DIR"/radium_show_message "$@" 2>/dev/null || true
+        if [[ $has_copy_text == 1 ]] ; then
+            "$THIS_DIR"/radium_show_message --copy "$copy_text" "$@" 2>/dev/null || true
+        else
+            "$THIS_DIR"/radium_show_message "$@" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -103,6 +124,7 @@ for file_to_check in "${files_to_check[@]}" ; do
 
         if [[ -n "$packages" ]] ; then
             show_error_message \
+                --copy "sudo apt install$packages" \
                 "Radium can't start." \
                 "The following system libraries are missing:" \
                 "${MISSING_LIBRARIES# }" \

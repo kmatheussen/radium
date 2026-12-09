@@ -53,11 +53,13 @@ static Data *create_data(const SoundPluginType *plugin_type, jack_client_t *clie
   
   data->client = client;
   
-  data->input_ports=(jack_port_t**)V_calloc(num_outputs,sizeof(jack_port_t*));
-  data->output_ports=(jack_port_t**)V_calloc(num_inputs,sizeof(jack_port_t*));
+  // R_MAX is here to avoid allocating zero bytes, which makes V_free's
+  // debugging memset crash under ASAN.
+  data->input_ports=(jack_port_t**)V_calloc(R_MAX(1,num_outputs),sizeof(jack_port_t*));
+  data->output_ports=(jack_port_t**)V_calloc(R_MAX(1,num_inputs),sizeof(jack_port_t*));
   
-  data->juce_input_portnames=(const char**)V_calloc(num_outputs,sizeof(const char*));
-  data->juce_output_portnames=(const char**)V_calloc(num_inputs,sizeof(const char*));
+  data->juce_input_portnames=(const char**)V_calloc(R_MAX(1,num_outputs),sizeof(const char*));
+  data->juce_output_portnames=(const char**)V_calloc(R_MAX(1,num_inputs),sizeof(const char*));
   
   data->is_system_in_or_out = is_system_in_or_out;
 

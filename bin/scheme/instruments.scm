@@ -1966,15 +1966,10 @@
         (push-back! *track-instrument-plugin-submenu-cache* (list key parsed))
         parsed)))
 
-(define *plugin-registry-submenu-keybindings* #f)
-(define *plugin-registry-submenu-has-been-prewarmed* #f)
-
 (define (prewarm-track-instrument-popup-menu)
   (get-cached-track-instrument-plugin-submenu
    (make-instrument-conf :connect-to-main-pipe #t
-                         :parentgui -1))
-  (set! *plugin-registry-submenu-has-been-prewarmed* #t)
-  (set! *plugin-registry-submenu-keybindings* (get-keybindings-as-assoc-list)))
+                         :parentgui -1)))
 
 ;; Pre-build the "Insert plugin" sub menu used when right-clicking a module in the
 ;; modular mixer. get-insert-plugin-entry uses parentgui -2 and must-have-inputs #t,
@@ -1987,11 +1982,9 @@
                                      :parentgui -2)))
             (list #f #t)))
 
-;; Shortcut labels are part of the parsed menus. Clear both plugin sub menu caches when
-;; the keybindings actually change (not merely when they are reloaded with the same
-;; contents), so the cached menus don't display outdated shortcuts. If the menus were
-;; already prewarmed during startup, warm them again immediately. Otherwise the reloads
-;; that happen shortly after startup would clear the prewarmed cache.
+;; Shortcut labels are part of the parsed menus. Invalidate both plugin sub menu
+;; caches when the keybindings change; they are rebuilt lazily when the menus are
+;; next opened.
 (define (clear-plugin-registry-submenu-caches)
   (set! *plugin-registry-submenu-cache-generation* -1)
   (set! *plugin-registry-submenu-cache* '())
@@ -2000,13 +1993,7 @@
 
 (add-reload-keybindings-callback
  (lambda ()
-   (define keybindings (get-keybindings-as-assoc-list))
-   (when (not (equal? keybindings *plugin-registry-submenu-keybindings*))
-     (clear-plugin-registry-submenu-caches)
-     (set! *plugin-registry-submenu-keybindings* keybindings)
-     (when *plugin-registry-submenu-has-been-prewarmed*
-       (prewarm-track-instrument-popup-menu)
-       (prewarm-module-insert-plugin-popup-menu)))))
+   (clear-plugin-registry-submenu-caches)))
 
 (delafina (get-insert-plugin-entry :instrument-id
                                    :enabled #t
@@ -3084,9 +3071,12 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
                                            :parentgui -1))
   (define (callback descr)
     (LOAD (<ra> :create-audio-instrument-from-description descr)))
+
+  (define favourites
+    (get-favourite-plugin-menu-entries callback assign-new-instrument-for-track))
   
   (list
-   "----------Create a new instrument"
+   "----------Common instruments"
    (list "Sample Player"
          :shortcut assign-sampler-for-track
          (lambda ()
@@ -3095,21 +3085,7 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
          :shortcut assign-fluid-drum-instrument-for-track
          (lambda ()
            (LOAD (<ra> :create-audio-instrument "FluidSynth" "FluidSynth"))))
-   (list "Faust Dev 2"
-         :shortcut assign-faust-dev-2-instrument-for-track
-         (lambda ()
-           (LOAD (<ra> :create-audio-instrument "Faust Dev 2" "Faust Dev 2"))))
-   (if (not (<ra> :release-mode))
-       (list "Pd2: Simple midi synth"
-             :shortcut assign-pd2-simple-midi-synth-instrument-for-track
-             (lambda ()
-               (LOAD (<ra> :create-audio-instrument "Pd2" "Simple Midi Synth"))))
-       #f)
-   ;;(if (<ra> :has-pure-data)
-   ;;    (list "<New Pd Instrument>" (lambda ()
-   ;;                                  (LOAD (<ra> :create-audio-instrument "Pd" "Simple Midi Synth"))))
-   ;;    #f)
-   "----------------" 
+   "----------Browse" 
    (list "From plugin manager..."
          :shortcut assign-instrument-for-track-from-plugin-manager
          (lambda ()
@@ -3120,23 +3096,35 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
    
    ;;"From list of favourites" (lambda ()
    ;;                            (show-favourites-menu :callback callback :shortcut-func assign-new-instrument-for-track))
-(list "From list of most frequently used instruments..."
-          :enabled (not (null? (get-favourite-plugin-menu-entries callback assign-new-instrument-for-track)))
-          :shortcut assign-instrument-for-track-from-most-frequently-used-instruments
-          (lambda ()
-            (show-favourites-menu :callback callback :shortcut-func assign-new-instrument-for-track)))
+   (list "Most used"
+         (if (null? favourites)
+             (list (list "(None)" :enabled #f (lambda () #f)))
+             favourites))
    
-   "----------------"
+   "----------Load preset"
    (list "From preset file (.rec/.mrec)..."
          :shortcut assign-instrument-for-track-from-preset
          (lambda ()
            (request-select-instrument-preset -1 (<ra> :create-illegal-instrument) #t callback)))
    
-   "-----------------"
+   "----------MIDI"
    (list "New MIDI Instrument"
          :shortcut assign-MIDI-instrument-for-track
          (lambda ()
            (LOAD (<ra> :create-midi-instrument "Unnamed"))))
+   "----------Development" 
+   (list "Faust Dev 2"
+         :shortcut assign-faust-dev-2-instrument-for-track
+         (lambda ()
+           (LOAD (<ra> :create-audio-instrument "Faust Dev 2" "Faust Dev 2"))))
+   (list "Pd 2"
+         :shortcut assign-pd2-simple-midi-synth-instrument-for-track
+         (lambda ()
+           (LOAD (<ra> :create-audio-instrument "Pd2" "Simple Midi Synth"))))
+   ;;(if (<ra> :has-pure-data)
+   ;;    (list "<New Pd Instrument>" (lambda ()
+   ;;                                  (LOAD (<ra> :create-audio-instrument "Pd" "Simple Midi Synth"))))
+   ;;    #f)
    "----------Use an existing instrument"
    "All" (get-instrument-entries #f)
    "----------Clone an existing instrument"

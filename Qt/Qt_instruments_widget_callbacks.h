@@ -16,7 +16,7 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 
-#include "Qt_instruments_widget.h"
+#include "uQt_instruments_widget.h"
 
 
 class Instruments_widget : public QWidget, public Ui::Instruments_widget{

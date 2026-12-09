@@ -62,6 +62,17 @@ extern radium::MidiInputPortOs *MIDI_OS_create_input_port(const symbol_t *port_n
 extern void MIDI_OS_delete_input_port(radium::MidiInputPortOs *port);
 extern void MIDI_OS_delete_output_port(radium::MidiOutputPortOs *port);
 
+typedef void (*MIDI_OS_input_device_change_callback_t)(void);
+
+// The callback is called from the JUCE message thread when the set of available
+// MIDI devices changes. It must not be called from a realtime thread.
+extern void MIDI_OS_start_monitoring_input_devices(MIDI_OS_input_device_change_callback_t callback);
+extern void MIDI_OS_stop_monitoring_input_devices(void);
+
+// Returns false if the device this port was opened from has disappeared.
+// Radium-created virtual ports are always considered available.
+extern bool MIDI_OS_is_input_port_still_available(radium::MidiInputPortOs *port);
+
 #endif
 
 

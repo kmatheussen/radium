@@ -147,7 +147,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_Fonts_proc.h"
 
 #include "Timer.hpp"
-#include "mTimer.hpp"
+#include "mQt_Timer.hpp"
 
 #include "../common/eventreciever_proc.h"
 #include "../common/control_proc.h"
@@ -539,6 +539,17 @@ void __sanitizer_free_hook(const volatile void *ptr){
   g_is_allocating_or_freeing = false;
 #endif  
 }
+
+#if defined(RADIUM_USES_ASAN)
+// BDW-GC cannot scan ASan's fake stack. If ASan moves stack variables there,
+// live objects referenced only from stack locals can be collected while still
+// in use, which later crashes in GC_realloc/GC_freehblk.
+__attribute__((used))
+const char *__asan_default_options(void){
+  return "detect_stack_use_after_return=0";
+}
+#endif
+
 }
 
 
@@ -3261,6 +3272,10 @@ protected:
 			window->message = "Program is shutting down";
 			window->message_duration_left = 0; // Don't let the regular timer remove the message.
 
+			// Also show the message in all status bars and prefix every visible
+			// window title with "Shutting down... - ".
+			GFX_ShowProgramIsShuttingDown();
+
 			// GL_create only builds the new painting data and queues it for the render thread.
 			// Render one frame afterwards and wait until that frame has been presented. Waiting
 			// for an actual presentation, instead of an arbitrary sleep, is required because the
@@ -4657,10 +4672,6 @@ int radium_main(const char *arg){
   updateWidgetRecursively(g_main_window);
 
   schedule_set_editor_focus(100);
-
-  QTimer::singleShot(100, []{
-      MIDI_handle_missing_editor_input_ports();
-    });
 
 #if defined(FOR_WINDWS)
   // Probably makes no difference.
@@ -6164,5 +6175,5 @@ int main(int argc, char **argv){
 
 //namespace radium_internal{
 #include "mQt_Main.cpp"
-//#include "mTimer.hpp"
+//#include "mQt_Timer.hpp"
 //}

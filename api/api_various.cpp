@@ -3945,6 +3945,10 @@ void addMenuMenu2(const char* name, dynvec_t strings, func_t* callback){
   GFX_AddMenuMenu(name, menu);
 }
 
+void clearMainMenus(void){
+  GFX_ClearMainMenus();
+}
+
 void goPreviousMenuLevel(void){
   struct Tracker_Windows *window=getWindowFromNum(-1);if(window==NULL) return;
   GFX_GoPreviousMenuLevel(window);

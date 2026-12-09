@@ -1207,6 +1207,7 @@ void GFX_SetWindowTitle(struct Tracker_Windows *tvisual,const wchar_t *title){
 #include <QToolTip>
 
 static int64_t g_status_bar_id=0;
+static bool g_program_is_shutting_down = false;
 
 static void set_status_bar_text(const char *title){
   static int s_len_last_title = 10;
@@ -1236,6 +1237,12 @@ int64_t GFX_SetStatusBar(const char *title){
   //QMainWindow *main_window = (QMainWindow *)tvisual->os_visual.main_window;
   //main_window->statusBar()->message(title);
 
+  // When shutting down, the "Program is shutting down" message must not be
+  // overwritten by, for example, a focus-out handler calling this function
+  // with an empty string.
+  if (g_program_is_shutting_down)
+    return ++g_status_bar_id;
+
   set_status_bar_text(title);
   
   //QToolTip::showText(QCursor::pos(),title,NULL,QRect());
@@ -1244,8 +1251,49 @@ int64_t GFX_SetStatusBar(const char *title){
 }
 
 void GFX_RemoveStatusbarText(int64_t id){
+  if (g_program_is_shutting_down)
+    return;
+
   if (id==g_status_bar_id)
     set_status_bar_text("");
+}
+
+void GFX_ShowProgramIsShuttingDown(void){
+  if (g_program_is_shutting_down)
+    return;
+
+  g_program_is_shutting_down = true;
+
+  set_status_bar_text("Program is shutting down");
+
+  // There is no event loop left to paint the labels, so paint them right away.
+  for(auto *bottom_bar : g_bottom_bars)
+    bottom_bar->status_label->repaint();
+
+  static const char *prefix = "Shutting down... - ";
+
+  // Use allWidgets instead of topLevelWidgets: some windows, such as the
+  // mixer window, are real top-level windows but have the main window as
+  // their Qt parent (transient windows), and are therefore not returned by
+  // topLevelWidgets().
+  for (QWidget *widget : QApplication::allWidgets()){
+    if (widget->isVisible()==false || widget->isWindow()==false)
+      continue;
+
+    // Don't change the title of popup menus, tooltips, etc.
+    const Qt::WindowType window_type = widget->windowType();
+    if (window_type != Qt::Window && window_type != Qt::Dialog && window_type != Qt::Tool)
+      continue;
+
+    QString title = widget->windowTitle();
+    if (title.isEmpty())
+      title = QCoreApplication::applicationName(); // The title Qt displays when windowTitle() is empty.
+
+    if (title.isEmpty())
+      widget->setWindowTitle("Shutting down...");
+    else
+      widget->setWindowTitle(QString(prefix) + title);
+  }
 }
 
 void GFX_DisablePainting(void){

@@ -82,7 +82,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "mQt_vst_paths_widget_callbacks.h"
 
-#include "Qt_preferences.h"
+#include "uQt_preferences.h"
 
 
 static void minimizeRecursively(QObject *object){
@@ -465,6 +465,7 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   QRadioButton *mcu_display_smpte = NULL;
   QRadioButton *mcu_display_bbt = NULL;
   QCheckBox *mcu_editor_touch_select = NULL;
+  QCheckBox *mcu_reset_on_exit = NULL;
   QComboBox *mcu_port_combo = NULL;
   QCheckBox *mcu_enable_editor = NULL;
   QCheckBox *mcu_enable_mixer = NULL;
@@ -486,12 +487,14 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
     scrollArea->setHorizontalScrollBar(new Qt_MyQScrollBar(Qt::Horizontal));
     scrollArea->setVerticalScrollBar(new Qt_MyQScrollBar(Qt::Vertical));
 
-    midi_input_table->setColumnCount(3);
-    midi_input_table->setHorizontalHeaderLabels({QStringLiteral("Port name"), QStringLiteral("Editor"), QString()});
-    midi_input_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    midi_input_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    midi_input_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    midi_input_table->setColumnCount(4);
+    midi_input_table->setHorizontalHeaderLabels({QStringLiteral("Conn."), QStringLiteral("Port name"), QStringLiteral("Editor"), QString()});
+    midi_input_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    midi_input_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    midi_input_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    midi_input_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
     midi_input_table->horizontalHeader()->setSectionsClickable(false);
+    midi_input_table->horizontalHeaderItem(0)->setTextAlignment(Qt::AlignCenter);
     midi_input_table->verticalHeader()->hide();
     midi_input_table->setSelectionMode(QAbstractItemView::NoSelection);
     midi_input_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -501,12 +504,12 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
 
     {
       QPushButton delete_button(QStringLiteral("Delete"));
-      midi_input_table->setColumnWidth(2, delete_button.sizeHint().width() + 16);
+      midi_input_table->setColumnWidth(3, delete_button.sizeHint().width() + 16);
     }
 
     connect(midi_input_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item)
     {
-      if (_is_updating_widgets || _initing || item->column() != 1)
+      if (_is_updating_widgets || _initing || item->column() != 2)
         return;
 
       const QString name = item->data(Qt::UserRole).toString();
@@ -577,6 +580,15 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       editor_layout->addWidget(mcu_editor_touch_select);
 
       mcu_group_layout->addWidget(editor_group);
+
+      QGroupBox *exit_group = new QGroupBox("Exit", mcu_group);
+      QVBoxLayout *exit_layout = new QVBoxLayout(exit_group);
+
+      mcu_reset_on_exit = new QCheckBox("Reset board on exit", exit_group);
+      mcu_reset_on_exit->setToolTip("Turn off all LEDs, clear the display, the V-Pot rings and the meters when Radium quits.");
+      exit_layout->addWidget(mcu_reset_on_exit);
+
+      mcu_group_layout->addWidget(exit_group);
 
       QPushButton *recalibrate_faders_button = new QPushButton("Recalibrate faders", mcu_group);
       recalibrate_faders_button->setToolTip("Recalibrate the motorized faders on the MCU. This is a hardware command and may move the faders.");
@@ -682,6 +694,14 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           return;
 
         MCU_set_editor_touch_selects_track(checked);
+      });
+
+      connect(mcu_reset_on_exit, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_reset_on_exit(checked);
       });
     }
 
@@ -1262,28 +1282,29 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
         const QString name = QString::fromUtf8(port_name);
         const bool is_open = MIDI_editor_input_port_is_open(port_name);
 
+        QTableWidgetItem *connection_item = new QTableWidgetItem(is_open ? QStringLiteral("✔") : QStringLiteral("✘"));
+        connection_item->setFlags(Qt::ItemIsEnabled);
+        connection_item->setTextAlignment(Qt::AlignCenter);
+        connection_item->setForeground(QBrush(is_open ? QColor(0, 200, 0) : QColor(220, 0, 0)));
+        connection_item->setToolTip(is_open ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
+        {
+          QFont font = connection_item->font();
+          font.setBold(true);
+          connection_item->setFont(font);
+        }
+        midi_input_table->setItem(i, 0, connection_item);
+
         QWidget *name_widget = new QWidget(midi_input_table);
         QHBoxLayout *name_layout = new QHBoxLayout(name_widget);
         name_layout->setContentsMargins(4, 0, 4, 0);
         name_layout->setSpacing(6);
 
-        QLabel *name_label = new QLabel(is_open ? name : name + QStringLiteral(" (not connected)"), name_widget);
+        QLabel *name_label = new QLabel(name, name_widget);
         name_layout->addWidget(name_label);
-
-        if (!is_open) {
-          QPushButton *assign_button = new QPushButton(QStringLiteral("Assign..."), name_widget);
-          assign_button->setToolTip(QStringLiteral("Assign a currently available MIDI input port to this saved port entry."));
-          name_layout->addWidget(assign_button);
-          connect(assign_button, &QPushButton::released, midi_input_table, [name](){
-            MIDI_assign_editor_input_port_interactive(name.toUtf8().constData(), true);
-            PREFERENCES_update();
-          });
-          row_height = qMax(row_height, assign_button->sizeHint().height());
-        }
 
         name_layout->addStretch(1);
 
-        midi_input_table->setCellWidget(i, 0, name_widget);
+        midi_input_table->setCellWidget(i, 1, name_widget);
         row_height = qMax(row_height, name_widget->sizeHint().height());
 
         QTableWidgetItem *editor_item = new QTableWidgetItem();
@@ -1291,16 +1312,16 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
         editor_item->setCheckState(MIDI_editor_input_port_is_keyboard(port_name) ? Qt::Checked : Qt::Unchecked);
         editor_item->setToolTip(QStringLiteral("Use this port for editing notes in the editor."));
         editor_item->setData(Qt::UserRole, name);
-        midi_input_table->setItem(i, 1, editor_item);
+        midi_input_table->setItem(i, 2, editor_item);
 
         QPushButton *delete_button = new QPushButton(QStringLiteral("Delete"), midi_input_table);
         connect(delete_button, &QPushButton::released, midi_input_table, [name](){
           MIDI_remove_editor_input_port(name.toUtf8().constData());
           PREFERENCES_update();
         });
-        midi_input_table->setCellWidget(i, 2, delete_button);
+        midi_input_table->setCellWidget(i, 3, delete_button);
         row_height = qMax(row_height, delete_button->sizeHint().height());
-        midi_input_table->setColumnWidth(2, delete_button->sizeHint().width() + 16);
+        midi_input_table->setColumnWidth(3, delete_button->sizeHint().width() + 16);
       }
 
       if (row_height > 0) {
@@ -1399,6 +1420,9 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
 
     if (mcu_editor_touch_select != NULL)
       mcu_editor_touch_select->setChecked(MCU_editor_touch_selects_track());
+
+    if (mcu_reset_on_exit != NULL)
+      mcu_reset_on_exit->setChecked(MCU_reset_on_exit());
 
     minimizeRecursively(this->window());
     
@@ -2852,6 +2876,8 @@ static void ensure_widget_is_created(void){
 static QPointer<Preferences> g_preferences_widget;
 
 void PREFERENCES_open(void){
+  MIDI_check_editor_input_ports_availability();
+
   if(g_preferences_widget.isNull()){
     g_preferences_widget = new Preferences(g_main_window);
     

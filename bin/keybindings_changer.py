@@ -193,19 +193,19 @@ Key  : function2()
 # Returns new lines, or False, if nothing needs to be changed
 #
 # Works quite brutally:
-# 1. Remove all lines that has either keybinding or command
+# 1. Remove all lines that use the same keybinding. Lines for the same command
+#    are kept, so a command can have several keybindings.
 # 2. Appends new_line
 def ensure_has_line(new_line):
     lines = get_lines()
 
     keybinding = get_keybinding_from_line(new_line)
-    command = get_command_from_line(new_line)
 
     num_removed = 0
     new_lines = []
     
     for line in lines:
-        if not keybindings_equal(get_keybinding_from_line(line), keybinding) and get_command_from_line(line) != command:
+        if not keybindings_equal(get_keybinding_from_line(line), keybinding):
             new_lines += [line]
         else:
             num_removed += 1
@@ -228,7 +228,7 @@ def insert_new_line_into_conf_file(new_line):
 def insert_new_keybinding_into_conf_file(keybinding, command):
     return insert_new_line_into_conf_file(keybinding + " : " + command)
 
-def FROM_C_insert_new_keybinding_into_conf_file(keybinding, command):            
+def FROM_C_insert_new_keybinding_into_conf_file(keybinding, command):
     old_stdout = sys.stdout
     old_stderr = sys.stderr
 
@@ -239,7 +239,7 @@ def FROM_C_insert_new_keybinding_into_conf_file(keybinding, command):
         sys.stderr = NullWriter()
 
     try:
-        insert_new_line_into_conf_file(keybinding + " : " + command)
+        changed = insert_new_line_into_conf_file(keybinding + " : " + command)
 
     except:
         e = sys.exc_info()[0]
@@ -253,7 +253,8 @@ def FROM_C_insert_new_keybinding_into_conf_file(keybinding, command):
         sys.stdout = old_stdout
         sys.stderr = old_stderr
 
-    ra.reloadKeybindings()
+    if changed:
+        ra.reloadKeybindings()
 
 
 def remove_keybinding_from_conf_file(keybinding, command):
@@ -280,8 +281,10 @@ def remove_keybinding_from_conf_file(keybinding, command):
         message2 = "Could not remove keybinding \"%s\".<br>It might be a default keybinding, and those can't be removed. Default keybindings can be overridden though." % line_to_remove
         print message2
         ra.addMessage(message2)
+        return False
     else:
         write_lines(new_lines)
+        return True
 
 def FROM_C_remove_keybinding_from_conf_file(keybinding, command):
     old_stdout = sys.stdout
@@ -290,8 +293,9 @@ def FROM_C_remove_keybinding_from_conf_file(keybinding, command):
         sys.stdout = NullWriter()
         sys.stderr = NullWriter()
 
+    changed = False
     try:
-        remove_keybinding_from_conf_file(keybinding, command)
+        changed = remove_keybinding_from_conf_file(keybinding, command)
     except:
         e = sys.exc_info()[0]
         message = traceback.format_exc()
@@ -303,8 +307,9 @@ def FROM_C_remove_keybinding_from_conf_file(keybinding, command):
     if platform.system() != "Linux": # and os.isatty(sys.stdout.fileno()):
         sys.stdout = old_stdout
         sys.stderr = old_stderr
-        
-    ra.reloadKeybindings()
+
+    if changed:
+        ra.reloadKeybindings()
 
 
 

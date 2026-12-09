@@ -49,7 +49,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_instruments_proc.h"
 #include "helpers.h"
 
-#include "Qt_soundfilesaver_widget.h"
+#include "uQt_soundfilesaver_widget.h"
 
 
 class Soundfilesaver_widget : public RememberGeometryQDialog, public Ui::Soundfilesaver_widget {

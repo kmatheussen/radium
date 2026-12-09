@@ -25,7 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include "mQt_pd_controller_config_dialog_callbacks.h"
 
-#include "Qt_pd_controller_widget.h"
+#include "uQt_pd_controller_widget.h"
 
 //#include "Qt_pd_plugin_widget_callbacks_proc.h"
 

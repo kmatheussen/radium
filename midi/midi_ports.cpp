@@ -425,14 +425,24 @@ radium::MidiInputPort *MIDIPORT_open_input(const char *name, Midi_input_callback
   
   MidiInputPortOs_Holder &holder = g_midi_input_port_os_holder[port_name];
 
-  if (holder._num_users==0){
+  if (holder._os_port != NULL && !MIDI_OS_is_input_port_still_available(holder._os_port)){
+
+    // The device disappeared while the port was open. Remove the dead OS port.
+    // Existing MidiInputPort users for this name will receive messages from
+    // the replacement OS port, since input messages are dispatched by name.
+    MIDI_OS_delete_input_port(holder._os_port);
+    holder._os_port = NULL;
+
+  }
+
+  if (holder._os_port==NULL){
     
-    R_ASSERT_NON_RELEASE(holder._os_port==NULL);
     holder._os_port = MIDI_OS_create_input_port(port_name, create_new_if_not_existing);
     
     if (holder._os_port==NULL){
 
-      g_midi_input_port_os_holder.remove(port_name); // Free memory only. Not needed othervice.
+      if (holder._num_users==0)
+        g_midi_input_port_os_holder.remove(port_name); // Free memory only. Not needed othervice.
       return NULL;
 
     }
@@ -476,7 +486,8 @@ void MIDIPORT_close_input(radium::MidiInputPort *port){
   holder._num_users--;
 
   if (holder._num_users==0) {
-    MIDI_OS_delete_input_port(holder._os_port);
+    if (holder._os_port != NULL)
+      MIDI_OS_delete_input_port(holder._os_port);
     g_midi_input_port_os_holder.remove(port->_port_name);
   }
 
@@ -501,6 +512,9 @@ struct EditorInputPort{
 }
 
 static radium::Vector<EditorInputPort> g_editor_inports;
+
+static bool g_has_shut_down = false;
+static DEFINE_ATOMIC(bool, g_check_editor_input_ports_is_scheduled) = false;
 
 static int find_editor_input_port_pos(const char *name){
   for(int i = 0 ; i < g_editor_inports.size() ; i++)
@@ -792,6 +806,63 @@ void MIDI_set_editor_input_port_is_mcu(const char *name, bool is_mcu)
 
 
 
+static void check_editor_input_port_availability(EditorInputPort &port)
+{
+  if (port._port == NULL){
+    try_open_editor_input_port(port);
+    return;
+  }
+
+  auto iter = g_midi_input_port_os_holder.find(port._port_name);
+
+  if (iter != g_midi_input_port_os_holder.end() && iter->_os_port != NULL && MIDI_OS_is_input_port_still_available(iter->_os_port))
+    return;
+
+  // The device disappeared. Close the editor port so that it shows up as
+  // "(not connected)" in the preferences, and keep the saved name. If the
+  // device was replaced instead of removed, try to reconnect immediately.
+  MIDIPORT_close_input(port._port);
+  port._port = NULL;
+
+  try_open_editor_input_port(port);
+}
+
+void MIDI_check_editor_input_ports_availability(void)
+{
+  R_ASSERT(THREADING_is_main_thread());
+
+  if (g_has_shut_down)
+    return;
+
+  bool preferences_must_be_updated = false;
+
+  for(int i = 0 ; i < g_editor_inports.size() ; i++){
+    EditorInputPort &port = g_editor_inports.at_ref(i);
+    const bool was_open = port._port != NULL;
+
+    check_editor_input_port_availability(port);
+
+    if (was_open != (port._port != NULL))
+      preferences_must_be_updated = true;
+  }
+
+  if (preferences_must_be_updated)
+    PREFERENCES_update();
+}
+
+static void editor_input_devices_have_changed(void)
+{
+  if (!ATOMIC_COMPARE_AND_SET_BOOL(g_check_editor_input_ports_is_scheduled, false, true))
+    return;
+
+  THREADING_run_on_main_thread_async([]{
+      ATOMIC_SET(g_check_editor_input_ports_is_scheduled, false);
+      MIDI_check_editor_input_ports_availability();
+    });
+}
+
+
+
 /*****************************************************/
 /**************** INIT / SHUTDOWN ********************/
 /*****************************************************/
@@ -829,9 +900,20 @@ void MIDIPORT_init(void){
   // missing.
   for(int i = 0 ; i < g_editor_inports.size() ; i++)
     try_open_editor_input_port(g_editor_inports.at_ref(i));
+
+  // Reconnect saved ports when their devices become available later, and close
+  // them again if a device disappears while it is in use.
+  MIDI_OS_start_monitoring_input_devices(editor_input_devices_have_changed);
+
+  // Close the small window between opening the saved ports above and starting
+  // the device monitor.
+  MIDI_check_editor_input_ports_availability();
 }
 
 void MIDIPORT_shut_down(void){
+  g_has_shut_down = true;
+  MIDI_OS_stop_monitoring_input_devices();
+
   while(g_input_ports.size() > 0)
     MIDIPORT_close_input(g_input_ports.at_ref(0));
       
@@ -841,5 +923,8 @@ void MIDIPORT_shut_down(void){
     MIDIPORT_close_output(g_output_ports.values().first());
 
   R_ASSERT_NON_RELEASE(g_output_ports.size()==0);
+
+  for(int i = 0 ; i < g_editor_inports.size() ; i++)
+    g_editor_inports.at_ref(i)._port = NULL;
 }
   

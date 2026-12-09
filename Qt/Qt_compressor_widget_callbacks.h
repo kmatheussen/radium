@@ -17,7 +17,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 #include <stdio.h>
 
-#include "Qt_compressor_widget.h"
+#include "uQt_compressor_widget.h"
 
 #include <QFileDialog>
 #include <QMessageBox>

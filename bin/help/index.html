@@ -2536,8 +2536,11 @@ not control the Main Bus volume.
 <h3>Main display</h3>
 <UL>
   <LI>The main display shows either SMPTE timecode at 25 fps or bars/beats/ticks.
-  <LI>The button on the <b>right</b> side of the display toggles between SMPTE and bars/beats.
+  <LI>The button on the <b>left</b> side of the display cycles keyboard focus: editor -&gt; mixer -&gt; sequencer -&gt; editor. On controllers that have an LED for this button, it is lit while focus switching is available and turns off while the button is pressed. The X-Touch display-side buttons themselves are not backlit.
+  <LI>The button on the <b>right</b> side of the display toggles between SMPTE and bars/beats. On controllers that have an LED for this button, it is lit while display switching is available and turns off while the button is pressed.
   <LI>The SMPTE and BEATS LEDs show the current display mode.
+  <LI>The SOLO LED is lit while at least one instrument is soloed.
+  <LI>The two-character assignment display shows the current mode: <b>SE</b> for the sequencer, a large <b>M</b> (made from both digits) for the mixer, and <b>Ed</b> for the editor.
 </UL>
 
 <h3>Track panels and colors</h3>
@@ -2565,10 +2568,9 @@ so they follow keybinding changes without restarting Radium.
 <p>
 Assignable buttons include the assignment buttons, Flip, Global View, F1-F8, the
 global-view row, modifier buttons, automation buttons, utility buttons,
-Marker/Nudge/Cycle/Drop/Replace/Click/Solo, cursor buttons, Scrub, and the left
-display-side button. Buttons
+Marker/Nudge/Cycle/Drop/Replace/Click/Solo, cursor buttons, and Scrub. Buttons
 with dedicated MCU behavior (bank/channel, Mute/Solo/Record/Select, transport,
-V-Pot push, and the right display button) are not keybinding-assignable.
+V-Pot push, and the left and right display buttons) are not keybinding-assignable.
 
 <h3>Limitations and quirks</h3>
 <UL>
