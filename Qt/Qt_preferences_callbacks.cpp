@@ -466,7 +466,10 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   QRadioButton *mcu_display_bbt = NULL;
   QCheckBox *mcu_editor_touch_select = NULL;
   QCheckBox *mcu_reset_on_exit = NULL;
-  QComboBox *mcu_port_combo = NULL;
+  QSlider *mcu_touch_sensitivity = NULL;
+  QCheckBox *mcu_backlight = NULL;
+  QTableWidget *mcu_units_table = NULL;
+  bool _updating_mcu_units = false;
   QCheckBox *mcu_enable_editor = NULL;
   QCheckBox *mcu_enable_mixer = NULL;
   QCheckBox *mcu_enable_sequencer = NULL;
@@ -525,18 +528,26 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       QGroupBox *mcu_group = new QGroupBox("MCU", mcu_tab);
       QVBoxLayout *mcu_group_layout = new QVBoxLayout(mcu_group);
 
-      QLabel *extender_note = new QLabel(mcu_group);
-      extender_note->setTextFormat(Qt::RichText);
-      extender_note->setText("<html><head/><body><p><span style=\" font-size:12pt; font-weight:600; color:#00007f;\">Note: MCU extenders are not supported yet.</span></p></body></html>");
-      extender_note->setWordWrap(true);
-      mcu_group_layout->addWidget(extender_note);
-
-      QGroupBox *port_group = new QGroupBox("MIDI port", mcu_group);
+      QGroupBox *port_group = new QGroupBox("Units", mcu_group);
       QVBoxLayout *port_layout = new QVBoxLayout(port_group);
 
-      mcu_port_combo = new QComboBox(port_group);
-      mcu_port_combo->setToolTip("Select the MIDI input port used by the MCU. Selecting an available port here adds it to Radium's MIDI input ports.");
-      port_layout->addWidget(mcu_port_combo);
+      QLabel *units_note = new QLabel("Set the type of each MIDI port: one main unit, and optional extenders to its left.\n"
+                                     "Note: Extender and single-fader devices have not been tested on real hardware yet; "
+                                     "their support is implemented according to the MCU specifications.", port_group);
+      units_note->setWordWrap(true);
+      port_layout->addWidget(units_note);
+
+      mcu_units_table = new QTableWidget(port_group);
+      mcu_units_table->setColumnCount(2);
+      mcu_units_table->setHorizontalHeaderLabels({QStringLiteral("MIDI port"), QStringLiteral("Type")});
+      mcu_units_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+      mcu_units_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+      mcu_units_table->verticalHeader()->hide();
+      mcu_units_table->setSelectionMode(QAbstractItemView::NoSelection);
+      mcu_units_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+      mcu_units_table->setMinimumHeight(120);
+      mcu_units_table->setToolTip("The main unit has 8 faders and the master fader. Each extender adds another 8 faders to its left; Extender 1 is the leftmost unit.");
+      port_layout->addWidget(mcu_units_table);
 
       mcu_group_layout->addWidget(port_group);
 
@@ -571,6 +582,10 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       display_layout->addWidget(mcu_display_smpte);
       display_layout->addWidget(mcu_display_bbt);
 
+      mcu_backlight = new QCheckBox("Display backlight", display_group);
+      mcu_backlight->setToolTip("Turn the LCD backlight on or off.");
+      display_layout->addWidget(mcu_backlight);
+
       mcu_group_layout->addWidget(display_group);
 
       QGroupBox *editor_group = new QGroupBox("Editor", mcu_group);
@@ -580,6 +595,20 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       editor_layout->addWidget(mcu_editor_touch_select);
 
       mcu_group_layout->addWidget(editor_group);
+
+      QGroupBox *touch_group = new QGroupBox("Fader touch", mcu_group);
+      QHBoxLayout *touch_layout = new QHBoxLayout(touch_group);
+
+      QLabel *touch_label = new QLabel("Sensitivity:", touch_group);
+      mcu_touch_sensitivity = new QSlider(Qt::Horizontal, touch_group);
+      mcu_touch_sensitivity->setRange(0, 9);
+      mcu_touch_sensitivity->setPageStep(1);
+      mcu_touch_sensitivity->setToolTip("How hard a fader must be touched before the touch sensor reacts. "
+                                        "Lower it if the motor fights your hand, raise it if touches are not detected.");
+      touch_layout->addWidget(touch_label);
+      touch_layout->addWidget(mcu_touch_sensitivity, 1);
+
+      mcu_group_layout->addWidget(touch_group);
 
       QGroupBox *exit_group = new QGroupBox("Exit", mcu_group);
       QVBoxLayout *exit_layout = new QVBoxLayout(exit_group);
@@ -603,29 +632,6 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       mcu_layout->addStretch(1);
 
       tabWidget->insertTab(tabWidget->indexOf(MIDI) + 1, mcu_tab, "HW Mixer Ctrls");
-
-      connect(mcu_port_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index)
-      {
-        if (_initing || _is_updating_widgets || index < 0)
-          return;
-
-        const QString selected_name = mcu_port_combo->itemData(index).toString();
-
-        if (selected_name.isEmpty() == false && MIDI_has_editor_input_port(selected_name.toUtf8().constData()) == false)
-          MIDI_add_editor_input_port_with_flags(selected_name.toUtf8().constData(), false, true);
-
-        int num_input_ports;
-        const char **input_port_names = MIDIPORT_get_editor_input_ports(&num_input_ports);
-
-        for(int i = 0 ; i < num_input_ports ; i++)
-        {
-          const char *port_name = input_port_names[i];
-          const bool should_be_mcu = selected_name.isEmpty() == false && selected_name == QString::fromUtf8(port_name);
-
-          if (MIDI_editor_input_port_is_mcu(port_name) != should_be_mcu)
-            MIDI_set_editor_input_port_is_mcu(port_name, should_be_mcu);
-        }
-      });
 
       connect(recalibrate_faders_button, &QPushButton::clicked, this, []()
       {
@@ -694,6 +700,22 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           return;
 
         MCU_set_editor_touch_selects_track(checked);
+      });
+
+      connect(mcu_touch_sensitivity, &QSlider::valueChanged, this, [this](int value)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_touch_sensitivity(value);
+      });
+
+      connect(mcu_backlight, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_backlight(checked);
       });
 
       connect(mcu_reset_on_exit, &QCheckBox::toggled, this, [this](bool checked)
@@ -1350,21 +1372,20 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
     }
 
     // MCU
-    if (mcu_port_combo != NULL)
+    if (mcu_units_table != NULL)
     {
-      mcu_port_combo->clear();
-      mcu_port_combo->addItem("None", QString());
+      mcu_units_table->setRowCount(0);
+
+      // Ports that are already Radium MIDI input ports, in their saved order,
+      // followed by available devices that are not added yet.
+      QStringList port_names;
 
       int num_input_ports;
       const char **input_port_names = MIDIPORT_get_editor_input_ports(&num_input_ports);
-      int selected_index = 0;
-
-      QStringList port_names;
 
       for(int i = 0 ; i < num_input_ports ; i++)
       {
         const char *port_name = input_port_names[i];
-        const QString name = QString::fromUtf8(port_name);
 
         if (MIDI_OS_is_own_port_name(port_name))
         {
@@ -1373,11 +1394,7 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           continue;
         }
 
-        mcu_port_combo->addItem(name, name);
-        port_names.push_back(name);
-
-        if (MIDI_editor_input_port_is_mcu(port_name))
-          selected_index = mcu_port_combo->count() - 1;
+        port_names.push_back(QString::fromUtf8(port_name));
       }
 
       int num_available_ports;
@@ -1391,10 +1408,111 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           continue;
 
         if (port_names.contains(name) == false && MIDI_has_editor_input_port(name.toUtf8().constData()) == false)
-          mcu_port_combo->addItem(name, name);
+          port_names.push_back(name);
       }
 
-      mcu_port_combo->setCurrentIndex(selected_index);
+      mcu_units_table->setRowCount(port_names.size());
+
+      for(int row=0 ; row<port_names.size() ; row++)
+      {
+        const QString name = port_names[row];
+        const QByteArray name_bytes = name.toUtf8();
+
+        QTableWidgetItem *name_item = new QTableWidgetItem(name);
+        name_item->setFlags(name_item->flags() & ~Qt::ItemIsEditable);
+        mcu_units_table->setItem(row, 0, name_item);
+
+        QComboBox *combo = new QComboBox(mcu_units_table);
+        combo->addItem("Not used", -1);
+        combo->addItem("Main unit", 0);
+
+        for(int i=0 ; i<MCU_MAX_EXTENDERS ; i++)
+          combo->addItem(QString("Extender %1").arg(i+1), i+1);
+
+        combo->addItem("Single fader (X-Touch One)", -2);
+
+        const int type = MCU_is_single_fader_unit(name_bytes.constData())
+          ? -2
+          : MCU_get_unit_index(name_bytes.constData());
+
+        combo->setCurrentIndex(combo->findData(type));
+
+        mcu_units_table->setCellWidget(row, 1, combo);
+
+        // Type values: -2 = single fader unit, -1 = not used, 0 = main unit,
+        // 1.. = extender 1...
+        connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, name_bytes, combo](int index)
+        {
+          if (_initing || _is_updating_widgets || _updating_mcu_units)
+            return;
+
+          const int type = combo->itemData(index).toInt();
+
+          _updating_mcu_units = true;
+
+          // Only one port can have a given type.
+          if (type != -1)
+          {
+            for(int r=0 ; r<mcu_units_table->rowCount() ; r++)
+            {
+              QComboBox *other = qobject_cast<QComboBox*>(mcu_units_table->cellWidget(r, 1));
+
+              if (other != NULL && other != combo && other->currentData().toInt() == type)
+                other->setCurrentIndex(other->findData(-1));
+            }
+          }
+
+          // The port is an MCU port when it has a type, and a normal MIDI input
+          // port otherwise.
+          const char *name_c = name_bytes.constData();
+
+          if (type < 0 && type != -2)
+          {
+            if (MIDI_editor_input_port_is_mcu(name_c))
+              MIDI_set_editor_input_port_is_mcu(name_c, false);
+          }
+          else
+          {
+            if (!MIDI_has_editor_input_port(name_c))
+              MIDI_add_editor_input_port_with_flags(name_c, false, true);
+            else if (!MIDI_editor_input_port_is_mcu(name_c))
+              MIDI_set_editor_input_port_is_mcu(name_c, true);
+          }
+
+          // Build the type -> port mapping from the whole table.
+          QByteArray single_fader;
+          QList<QByteArray> names;
+          for(int i=0 ; i<1+MCU_MAX_EXTENDERS ; i++)
+            names.push_back(QByteArray());
+
+          for(int r=0 ; r<mcu_units_table->rowCount() ; r++)
+          {
+            QComboBox *other = qobject_cast<QComboBox*>(mcu_units_table->cellWidget(r, 1));
+
+            if (other == NULL)
+              continue;
+
+            const int other_type = other->currentData().toInt();
+            QTableWidgetItem *item = mcu_units_table->item(r, 0);
+
+            if (item == NULL)
+              continue;
+
+            if (other_type == -2)
+              single_fader = item->text().toUtf8();
+            else if (other_type >= 0 && other_type < names.size())
+              names[other_type] = item->text().toUtf8();
+          }
+
+          _updating_mcu_units = false;
+
+          QVector<const char*> cnames;
+          for(int i=0 ; i<names.size() ; i++)
+            cnames.push_back(names[i].constData());
+
+          MCU_set_unit_order(cnames.constData(), (int)cnames.size(), single_fader.isEmpty() ? NULL : single_fader.constData());
+        });
+      }
     }
 
     if (mcu_enable_editor != NULL)
@@ -1423,6 +1541,12 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
 
     if (mcu_reset_on_exit != NULL)
       mcu_reset_on_exit->setChecked(MCU_reset_on_exit());
+
+    if (mcu_touch_sensitivity != NULL)
+      mcu_touch_sensitivity->setValue(MCU_get_touch_sensitivity());
+
+    if (mcu_backlight != NULL)
+      mcu_backlight->setChecked(MCU_get_backlight());
 
     minimizeRecursively(this->window());
     

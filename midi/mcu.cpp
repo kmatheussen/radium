@@ -104,6 +104,19 @@ struct McuPort
 
 	bool is_xtouch;
 
+	// A single-fader unit (e.g. X-Touch One). It has one fader, no master fader,
+	// and shows the selected item instead of a bank position.
+	bool single_fader = false;
+
+	// The unit configured as "Main unit". It has the master fader; extenders do
+	// not, even when they are physically to its left.
+	bool is_main_unit = false;
+
+	// 0 for the main unit, 1.. for extenders. Several MCU ports form one
+	// surface: unit 0 has the master fader and the transport section, and unit
+	// N shows the tracks after the previous units' tracks.
+	int unit_index = 0;
+
 	radium::MidiOutputPort *output_port = NULL;
 
 	int64_t last_output_attempt = -100000;
@@ -126,10 +139,8 @@ struct McuPort
 	int last_sent_select[8];
 	int last_sent_vpot[8];
 
-	// Fader bank / channel buttons. Each focus mode has its own bank position.
-	int sequencer_bank_offset = 0;
-	int editor_bank_offset = 0;
-	int mixer_bank_offset = 0;
+	// Fader bank / channel buttons. The bank position is shared by all units
+	// (see g_*_bank_offset below).
 	int last_sent_bank_left = -1;
 	int last_sent_bank_right = -1;
 	int last_sent_channel_left = -1;
@@ -274,6 +285,8 @@ static std::vector<McuPort*> g_ports;
 
 static void show_display_lines(McuPort *port, const char *line1, const char *line2, int msecs);
 static void send_fader(McuPort *port, int fader, int value);
+static void send_touch_sensitivity(McuPort *port, int sensitivity);
+static void send_backlight(McuPort *port, bool on);
 
 // How long a status message stays on the main display.
 #define MCU_MESSAGE_DURATION_MS 500
@@ -340,35 +353,79 @@ static int get_active_mode(void)
 	return MCU_MODE_NONE;
 }
 
-static int get_bank_offset(const McuPort *port)
+// Each focus mode has its own bank position, shared by all MCU units.
+static int g_sequencer_bank_offset = 0;
+static int g_editor_bank_offset = 0;
+static int g_mixer_bank_offset = 0;
+
+static int get_selected_item(void);
+
+static int get_num_units(void)
+{
+	int num = 1;
+
+	for(McuPort *port : g_ports)
+	{
+		if (!port->single_fader)
+			num = R_MAX(num, port->unit_index + 1);
+	}
+
+	return num;
+}
+
+// Number of faders on this unit. A single-fader unit (X-Touch One) has one.
+static int get_num_faders(const McuPort *port)
+{
+	return port->single_fader ? 1 : 8;
+}
+
+static int get_shared_bank_offset(void)
 {
 	switch(get_active_mode())
 	{
 	case MCU_MODE_SEQUENCER:
-		return port->sequencer_bank_offset;
+		return g_sequencer_bank_offset;
 	case MCU_MODE_EDITOR:
-		return port->editor_bank_offset;
+		return g_editor_bank_offset;
 	case MCU_MODE_MIXER:
-		return port->mixer_bank_offset;
+		return g_mixer_bank_offset;
 	default:
 		return 0;
 	}
 }
 
-static void set_bank_offset(McuPort *port, int bank_offset)
+static void set_shared_bank_offset(int bank_offset)
 {
 	switch(get_active_mode())
 	{
 	case MCU_MODE_SEQUENCER:
-		port->sequencer_bank_offset = bank_offset;
+		g_sequencer_bank_offset = bank_offset;
 		break;
 	case MCU_MODE_EDITOR:
-		port->editor_bank_offset = bank_offset;
+		g_editor_bank_offset = bank_offset;
 		break;
 	case MCU_MODE_MIXER:
-		port->mixer_bank_offset = bank_offset;
+		g_mixer_bank_offset = bank_offset;
 		break;
 	}
+}
+
+// Offset of the first strip shown by this unit. Unit 0 starts at the (shared)
+// bank position, unit 1 eight tracks later, and so on.
+static int get_bank_offset(const McuPort *port)
+{
+	// A single-fader unit follows the selected item instead of the bank.
+	if (port->single_fader)
+	{
+		const int selected = get_selected_item();
+
+		if (selected >= 0)
+			return selected;
+
+		return get_shared_bank_offset();
+	}
+
+	return get_shared_bank_offset() + port->unit_index * 8;
 }
 
 static bool sequencer_mode_is_enabled(void)
@@ -797,6 +854,33 @@ static const std::vector<instrument_t> &get_mixer_instruments(void)
 	return instruments;
 }
 
+// The item a single-fader unit should show: the current editor track, or the
+// current instrument's position in the mixer. Sequencer mode has no selection,
+// so there the unit falls back to the bank position.
+static int get_selected_item(void)
+{
+	switch(get_active_mode())
+	{
+	case MCU_MODE_EDITOR:
+		return getCurrentTrack(-1);
+
+	case MCU_MODE_MIXER:
+		{
+			const instrument_t current = getCurrentInstrument();
+			const std::vector<instrument_t> &instruments = get_mixer_instruments();
+
+			for(size_t i=0 ; i<instruments.size() ; i++)
+				if (instruments[i].id == current.id)
+					return (int)i;
+
+			return -1;
+		}
+
+	default:
+		return -1;
+	}
+}
+
 static int get_num_bank_items(bool editor_mode, bool mixer_mode)
 {
 	if (mixer_mode)
@@ -811,18 +895,20 @@ static void change_bank(McuPort *port, int delta, bool whole_bank, bool editor_m
 
 	if (num_seqtracks <= 0)
 	{
-		set_bank_offset(port, 0);
+		set_shared_bank_offset(0);
 		return;
 	}
 
-	int bank_offset = get_bank_offset(port);
+	// A whole bank is the number of strips shown by all units.
+	const int bank_step = 8 * get_num_units();
+	int bank_offset = get_shared_bank_offset();
 
 	if (whole_bank)
 	{
 		if (delta > 0)
 		{
-			const int max_bank_offset = ((num_seqtracks - 1) / 8) * 8;
-			int next_offset = bank_offset + 8;
+			const int max_bank_offset = ((num_seqtracks - 1) / bank_step) * bank_step;
+			int next_offset = bank_offset + bank_step;
 
 			if (next_offset > max_bank_offset)
 				next_offset = bank_offset < max_bank_offset ? max_bank_offset : bank_offset;
@@ -831,7 +917,7 @@ static void change_bank(McuPort *port, int delta, bool whole_bank, bool editor_m
 		}
 		else
 		{
-			bank_offset = R_MAX(0, bank_offset - 8);
+			bank_offset = R_MAX(0, bank_offset - bank_step);
 		}
 	}
 	else
@@ -839,10 +925,14 @@ static void change_bank(McuPort *port, int delta, bool whole_bank, bool editor_m
 		bank_offset = R_BOUNDARIES(0, bank_offset + delta, num_seqtracks - 1);
 	}
 
-	set_bank_offset(port, bank_offset);
+	set_shared_bank_offset(bank_offset);
 
-	port->panels_need_full_update = true;
-	port->last_panel_update = -100000;
+	// The bank position is shared by all units, so all of them must redraw.
+	for(McuPort *p : g_ports)
+	{
+		p->panels_need_full_update = true;
+		p->last_panel_update = -100000;
+	}
 }
 
 static FaderTarget get_fader_target(int fader, int bank_offset, bool editor_mode, bool mixer_mode)
@@ -1358,11 +1448,12 @@ static void update_all_timecode_displays(void)
 static void sync_bank_leds(McuPort *port, bool editor_mode, bool mixer_mode)
 {
 	const int num_seqtracks = get_num_bank_items(editor_mode, mixer_mode);
+	const int bank_step = 8 * get_num_units();
 	const int max_channel_offset = R_MAX(0, num_seqtracks - 1);
-	const int max_bank_offset = num_seqtracks > 0 ? ((num_seqtracks - 1) / 8) * 8 : 0;
+	const int max_bank_offset = num_seqtracks > 0 ? ((num_seqtracks - 1) / bank_step) * bank_step : 0;
 
-	int bank_offset = R_BOUNDARIES(0, get_bank_offset(port), max_channel_offset);
-	set_bank_offset(port, bank_offset);
+	int bank_offset = R_BOUNDARIES(0, get_shared_bank_offset(), max_channel_offset);
+	set_shared_bank_offset(bank_offset);
 
 	send_button_led(port, MCU_NOTE_BANK_LEFT, bank_offset > 0, &port->last_sent_bank_left);
 	send_button_led(port, MCU_NOTE_BANK_RIGHT, bank_offset < max_bank_offset, &port->last_sent_bank_right);
@@ -1551,7 +1642,7 @@ void MCU_set_display_bars_and_beats(bool show_bars_and_beats)
 bool MCU_editor_touch_selects_track(void)
 {
 	if (g_editor_touch_selects_track < 0)
-		g_editor_touch_selects_track = SETTINGS_read_bool("mcu_editor_touch_selects_track", true) ? 1 : 0;
+		g_editor_touch_selects_track = SETTINGS_read_bool("mcu_editor_touch_selects_track", false) ? 1 : 0;
 
 	return g_editor_touch_selects_track != 0;
 }
@@ -1574,6 +1665,45 @@ void MCU_set_reset_on_exit(bool reset)
 {
 	g_reset_on_exit = reset ? 1 : 0;
 	SETTINGS_write_bool("mcu_reset_on_exit", reset);
+}
+
+static int g_touch_sensitivity = -1;
+static int g_backlight = -1;
+
+int MCU_get_touch_sensitivity(void)
+{
+	if (g_touch_sensitivity < 0)
+		g_touch_sensitivity = R_BOUNDARIES(0, SETTINGS_read_int("mcu_touch_sensitivity", 4), 9);
+
+	return g_touch_sensitivity;
+}
+
+void MCU_set_touch_sensitivity(int sensitivity)
+{
+	sensitivity = R_BOUNDARIES(0, sensitivity, 9);
+
+	g_touch_sensitivity = sensitivity;
+	SETTINGS_write_int("mcu_touch_sensitivity", sensitivity);
+
+	for(McuPort *port : g_ports)
+		send_touch_sensitivity(port, sensitivity);
+}
+
+bool MCU_get_backlight(void)
+{
+	if (g_backlight < 0)
+		g_backlight = SETTINGS_read_bool("mcu_backlight", true) ? 1 : 0;
+
+	return g_backlight != 0;
+}
+
+void MCU_set_backlight(bool on)
+{
+	g_backlight = on ? 1 : 0;
+	SETTINGS_write_bool("mcu_backlight", on);
+
+	for(McuPort *port : g_ports)
+		send_backlight(port, on);
 }
 
 static int g_editor_enabled = -1;
@@ -2448,6 +2578,33 @@ static void update_track_panels(McuPort *port, bool force, bool editor_mode, boo
 /**************** Output / device handling ***************/
 /*********************************************************/
 
+// Fader touch sensitivity. The device value is 0..9 (the MCU value range is
+// 0..127, but 0..9 is what Ardour exposes and what the devices expect).
+static void send_touch_sensitivity(McuPort *port, int sensitivity)
+{
+	if (port->output_port == NULL)
+		return;
+
+	sensitivity = R_BOUNDARIES(0, sensitivity, 9);
+
+	for(int fader=0 ; fader<9 ; fader++)
+	{
+		uint8_t data[] = {0xf0, 0x00, 0x00, 0x66, 0x14, 0x0e, (uint8_t)fader, (uint8_t)sensitivity, 0xf7};
+
+		MIDIPORT_send_sysex(port->output_port, sizeof(data), data);
+	}
+}
+
+static void send_backlight(McuPort *port, bool on)
+{
+	if (port->output_port == NULL)
+		return;
+
+	uint8_t data[] = {0xf0, 0x00, 0x00, 0x66, 0x14, 0x0a, (uint8_t)(on ? 1 : 0), 0xf7};
+
+	MIDIPORT_send_sysex(port->output_port, sizeof(data), data);
+}
+
 static void send_mcu_wakeup(McuPort *port)
 {
 	if (port->output_port == NULL)
@@ -2515,6 +2672,9 @@ static radium::MidiOutputPort *open_output_port(McuPort *port)
 		// not manage every LED, so turn them all off. Radium then lights up
 		// the controls it uses again while processing the first messages.
 		clear_all_leds(port);
+
+		send_touch_sensitivity(port, MCU_get_touch_sensitivity());
+		send_backlight(port, MCU_get_backlight());
 	}
 
 	return output_port;
@@ -2609,9 +2769,17 @@ static void process_fader_message(McuPort *port, int byte1, int byte2, int byte3
 	if (fader > 8)
 		return;
 
+	// A single-fader unit only has one fader.
+	if (fader < 8 && fader >= get_num_faders(port))
+		return;
+
 	// The fader was moved, so releasing it must not select its editor track.
 	if (fader < 8)
 		port->fader_touch_select[fader] = false;
+
+	// Only the main unit has a master fader.
+	if (fader == 8 && (port->single_fader || port->unit_index > 0))
+		return;
 
 	const bool editor_mode = editor_mode_active();
 	const bool mixer_mode = mixer_mode_active();
@@ -2675,7 +2843,9 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 
 				FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
-				if (editor_mode_active() && target.editor_mode && MCU_editor_touch_selects_track())
+				// Single-fader units already follow the selection, so tapping their
+				// fader must not change it.
+				if (!port->single_fader && editor_mode_active() && target.editor_mode && MCU_editor_touch_selects_track())
 					selectTrack(target.tracknum, -1);
 			}
 
@@ -2873,7 +3043,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 			const int fader = note - 0x68;
 			FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 
-			if (target.editor_mode && MCU_editor_touch_selects_track())
+			if (!port->single_fader && target.editor_mode && MCU_editor_touch_selects_track())
 				port->fader_touch_select[fader] = true;
 
 			return;
@@ -3041,6 +3211,8 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 	update_timecode_display(port);
 	update_assignment_display(port);
 
+	// The main unit has the master fader. Extenders and single-fader units do not.
+	if (port->is_main_unit)
 	{
 		FaderTarget master_target = get_fader_target(8, 0, false, false);
 		update_fader_motor(port, 8, master_target, now);
@@ -3072,7 +3244,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 			if (!port->was_mixer_selected)
 			{
-				for(int fader=0 ; fader<8 ; fader++)
+				for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 					force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), false, true));
 
 				port->panels_need_full_update = true;
@@ -3081,7 +3253,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			}
 			else
 			{
-				for(int fader=0 ; fader<8 ; fader++)
+				for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 				{
 					FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
 					update_fader_motor(port, fader, target, now);
@@ -3094,7 +3266,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			if (update_meters)
 				port->last_meter_update = now;
 
-			for(int fader=0 ; fader<8 ; fader++)
+			for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 			{
 				FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, true);
 				const bool is_selected = target.mixer_mode && getCurrentInstrument().id == target.instrument_id.id;
@@ -3125,7 +3297,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 		{
 			if (!port->was_editor_selected)
 			{
-				for(int fader=0 ; fader<8 ; fader++)
+				for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 					force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), true, false));
 
 				port->panels_need_full_update = true;
@@ -3134,7 +3306,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			}
 			else
 			{
-				for(int fader=0 ; fader<8 ; fader++)
+				for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 				{
 					FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 					update_fader_motor(port, fader, target, now);
@@ -3147,7 +3319,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 			if (update_meters)
 				port->last_meter_update = now;
 
-			for(int fader=0 ; fader<8 ; fader++)
+			for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 			{
 				FaderTarget target = get_fader_target(fader, get_bank_offset(port), true, false);
 				const bool has_track = target.editor_mode;
@@ -3192,13 +3364,14 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 	if (!port->was_sequencer_selected)
 	{
-		for(int fader=0 ; fader<8 ; fader++)
+		for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 			port->last_sent_vpot[fader] = -1;
 
-		for(int fader=0 ; fader<8 ; fader++)
+		for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 			force_sync_fader(port, fader, get_fader_target(fader, get_bank_offset(port), false, false));
 
-		force_sync_fader(port, 8, get_fader_target(8, 0, false, false));
+		if (port->is_main_unit)
+			force_sync_fader(port, 8, get_fader_target(8, 0, false, false));
 
 		port->panels_need_full_update = true;
 		port->last_panel_update = -100000;
@@ -3210,7 +3383,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 	if (update_meters)
 		port->last_meter_update = now;
 
-	for(int fader=0 ; fader<8 ; fader++)
+	for(int fader=0 ; fader<get_num_faders(port) ; fader++)
 	{
 		FaderTarget target = get_fader_target(fader, get_bank_offset(port), false, false);
 
@@ -3242,6 +3415,151 @@ void MCU_InputMessageHasBeenReceived(const char *port_name, int byte1, int byte2
 		RT_message("MCU MIDI message queue full.");
 }
 
+// The unit index of a port is its type slot, stored in the settings
+// (mcu_num_units / mcu_unit_<n>): 0 is the main unit, 1.. are extenders. There
+// may be gaps (e.g. only "Extender 2" is assigned). This is kept in the
+// settings so that it survives restarts and reconnects, and so that it does
+// not depend on the order of the MIDI ports.
+
+// Position of 'name' in the saved unit order, or a large number if it is not
+// in the saved order (it is then placed after the known units). 'name' is one
+// of the unit type slots: index 0 is the main unit, 1.. are extenders.
+static int get_saved_unit_pos(const char *name)
+{
+	const int num = SETTINGS_read_int("mcu_num_units", 0);
+	char key[64];
+
+	for(int i=0 ; i<num ; i++)
+	{
+		snprintf(key, sizeof(key), "mcu_unit_%d", i);
+
+		const char *saved = SETTINGS_read_string(key, NULL);
+
+		if (saved != NULL && !strcmp(saved, name))
+			return i;
+	}
+
+	return 1000000;
+}
+
+// Ports that are MCU units but not in the saved order yet (for instance after
+// upgrading from the old single-port setting) are appended, so that every MCU
+// port has a type in the preferences.
+static void ensure_saved_unit_order(void)
+{
+	int num = SETTINGS_read_int("mcu_num_units", 0);
+	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
+
+	for(McuPort *port : g_ports)
+	{
+		if (single_fader != NULL && !strcmp(single_fader, port->port_name->name))
+			continue; // a single-fader unit is not part of the strip chain
+
+		if (get_saved_unit_pos(port->port_name->name) >= 1000000)
+		{
+			char key[64];
+			snprintf(key, sizeof(key), "mcu_unit_%d", num);
+			SETTINGS_write_string(key, port->port_name->name);
+			num++;
+		}
+	}
+
+	SETTINGS_write_int("mcu_num_units", num);
+}
+
+static void apply_saved_unit_order(void)
+{
+	ensure_saved_unit_order();
+
+	std::vector<std::pair<int, McuPort*> > items;
+
+	for(McuPort *port : g_ports)
+		items.push_back(std::make_pair(get_saved_unit_pos(port->port_name->name), port));
+
+	std::stable_sort(items.begin(), items.end(), [](const std::pair<int, McuPort*> &a, const std::pair<int, McuPort*> &b){
+		return a.first < b.first;
+	});
+
+	for(size_t i=0 ; i<items.size() ; i++)
+		g_ports[i] = items[i].second;
+
+	// Unit indices are strip blocks, in physical order from left to right: the
+	// extenders first (Extender 1 is leftmost), then the main unit. A
+	// single-fader unit is not part of the strip chain.
+	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
+
+	for(McuPort *port : g_ports)
+		port->single_fader = single_fader != NULL && !strcmp(single_fader, port->port_name->name);
+
+	int num_extenders = 0;
+	for(McuPort *port : g_ports)
+	{
+		if (!port->single_fader && get_saved_unit_pos(port->port_name->name) >= 1)
+			num_extenders++;
+	}
+
+	int next_extender_block = 0;
+	for(McuPort *port : g_ports)
+	{
+		if (port->single_fader)
+		{
+			port->unit_index = 0;
+			continue;
+		}
+
+		const int pos = get_saved_unit_pos(port->port_name->name);
+
+		port->is_main_unit = pos == 0;
+
+		if (pos >= 1)
+			port->unit_index = next_extender_block++;
+		else
+			port->unit_index = num_extenders;
+	}
+
+	// The strips a unit shows depend on its index, so all panels must be
+	// redrawn (and the faders resync, which happens by itself because their
+	// target changes).
+	for(McuPort *port : g_ports)
+	{
+		port->panels_need_full_update = true;
+		port->last_panel_update = -100000;
+	}
+}
+
+// The unit index for 'name': 0 for the main unit, 1.. for extenders, or -1
+// when the port is not used as a strip chain unit.
+int MCU_get_unit_index(const char *name)
+{
+	const int pos = get_saved_unit_pos(name);
+
+	return pos >= 1000000 ? -1 : pos;
+}
+
+bool MCU_is_single_fader_unit(const char *name)
+{
+	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
+
+	return single_fader != NULL && !strcmp(single_fader, name);
+}
+
+void MCU_set_unit_order(const char *const *names, int num_names, const char *single_fader_name)
+{
+	char key[64];
+
+	SETTINGS_write_int("mcu_num_units", num_names);
+
+	for(int i=0 ; i<num_names ; i++)
+	{
+		snprintf(key, sizeof(key), "mcu_unit_%d", i);
+		SETTINGS_write_string(key, names[i] == NULL ? "" : names[i]);
+	}
+
+	SETTINGS_write_string("mcu_single_fader", single_fader_name == NULL ? "" : single_fader_name);
+
+	apply_saved_unit_order();
+}
+
 void MCU_add_port(const char *port_name_c)
 {
 	const symbol_t *port_name = MIDI_OS_get_port_name(port_name_c);
@@ -3250,6 +3568,8 @@ void MCU_add_port(const char *port_name_c)
 		return;
 
 	g_ports.push_back(new McuPort(port_name));
+
+	apply_saved_unit_order();
 }
 
 void MCU_remove_port(const char *port_name_c)
