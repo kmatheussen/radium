@@ -489,6 +489,7 @@ public:
 
     solo_button->_add_undo_when_clicked = false;
     bypass_button->_add_undo_when_clicked = false;
+    bypass_button->_use_black_text_when_checked = true;
     
     /*
     {

@@ -3327,6 +3327,7 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
   ;;(c-display "background-color:" background-color)
   (draw-button gui text is-selected x1 y1 x2 y2 color
                :background-color background-color
+               :mutesolo-type type
                :is-hovering is-hovering
                :y-border border
                :x-border border

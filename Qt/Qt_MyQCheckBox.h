@@ -114,6 +114,9 @@ struct MyQCheckBox_OnlyCustomPainting : public QCheckBox{
 
   bool _show_enabled_marker = true;
 
+  // Use black text instead of the normal button text color when checked.
+  bool _use_black_text_when_checked = false;
+
   // Subtle pulsing highlight for a checkbox that should draw attention while
   // it is in its inactive state (used by the LLM button while the terminal
   // is hidden).
@@ -294,6 +297,9 @@ struct MyQCheckBox_OnlyCustomPainting : public QCheckBox{
                                                                        
                                                                        DYN_create_symbol_dont_copy(":is-enabled"),
                                                                        DYN_create_bool(isEnabled()),
+
+                                                                       DYN_create_symbol_dont_copy(":text-color"),
+                                                                       DYN_create_string_dont_copy(_use_black_text_when_checked && isChecked() ? L"black" : L"buttons_text"),
                                                                        
                                                                        DYN_create_symbol_dont_copy(":prepend-checked-marker"),
                                                                        DYN_create_bool(_show_enabled_marker),
