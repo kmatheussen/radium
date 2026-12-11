@@ -480,6 +480,20 @@ static bool state_only_contains_plugin(hash_t *state){
   return false;
 }
 
+static void maybe_send_pitch_reset(struct SoundPlugin *plugin)
+{
+	if (plugin == NULL || plugin->type == NULL || plugin->type->send_pitch_reset == NULL)
+		return;
+
+	if (root == NULL || root->song == NULL)
+		return;
+
+	if (root->song->send_vst3_pitch_reset_when_loading == false)
+		return;
+
+	plugin->type->send_pitch_reset(plugin);
+}
+
 // x and y are ignored if audio_state!=NULL (since audio state has its own "x" and "y")
 // The function can not return false if is_loading_song==true.
 bool AUDIO_InitPatch2(struct Patch *patch, const char *type_name, const char *plugin_name, hash_t *audio_state, bool is_loading_song, bool set_as_current, float x, float y) {
@@ -542,6 +556,8 @@ bool AUDIO_InitPatch2(struct Patch *patch, const char *type_name, const char *pl
       return AUDIO_InitPatch2(patch, "Pipe", "Pipe", NULL, true, set_as_current, x, y);
     }
   }
+
+  maybe_send_pitch_reset(plugin);
 
 #if 0
   // Add this check here (and not at the beginning of the function) since type_name is NULL when creating from state.

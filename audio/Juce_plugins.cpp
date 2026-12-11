@@ -1919,6 +1919,21 @@ static void send_raw_midi_message(struct SoundPlugin *plugin, int block_delta_ti
   //  RError("Illegal midi msg: %x",msg); // Well, the illegal message could have been created by a third party plugin.
 }
 
+static void send_pitch_reset(struct SoundPlugin *plugin)
+{
+	R_ASSERT_RETURN_IF_FALSE(THREADING_is_main_thread());
+
+	Data *data = (Data*)plugin->data;
+	if (data == NULL)
+		return;
+
+	// Some VST3 plugins (for example Surge XT and Shortcircuit XT) start with
+	// pitch bend at its minimum value instead of in the center. Send a centered
+	// pitch wheel message to every channel so that the plugin starts in tune.
+	for(int channel = 1; channel <= 16; channel++)
+		data->midi_buffer.addEvent(juce::MidiMessage::pitchWheel(channel, 8192), 0);
+}
+
 static int RT_get_latency(const struct SoundPlugin *plugin){
   Data *data = (Data*)plugin->data;
   juce::AudioPluginInstance *instance = data->audio_instance;
@@ -2964,6 +2979,9 @@ static SoundPluginType *create_plugin_type(const juce::PluginDescription &descri
   plugin_type->set_note_volume = set_note_volume;
   plugin_type->stop_note       = stop_note;
   plugin_type->send_raw_midi_message = send_raw_midi_message;
+
+  if (is_vst3(plugin_type))
+    plugin_type->send_pitch_reset = send_pitch_reset;
 
   plugin_type->RT_get_latency = RT_get_latency;
   plugin_type->RT_get_audio_tail_length = RT_get_audio_tail_length;

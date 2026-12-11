@@ -4152,6 +4152,8 @@ struct Song{
         bool RT_implicitly_mute_plugin_MIDI; // must hold player lock when writing.
 
 	bool RT_use_old_buggy_faust_note_release_behavior; // must hold player lock when writing.
+
+	bool send_vst3_pitch_reset_when_loading; // Only used by the main thread. False by default when loading older songs.
 	
         bool includeAudioConnectionsInMixerConfig;
         bool includeEventConnectionsInMixerConfig;

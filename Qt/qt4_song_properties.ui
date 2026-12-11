@@ -265,6 +265,16 @@
             </property>
            </widget>
           </item>
+          <item>
+           <widget class="QCheckBox" name="send_vst3_pitch_reset">
+            <property name="toolTip">
+             <string>Workaround for VST3 plugins that start with pitch bend at its minimum value instead of in the center, for example Surge XT and Shortcircuit XT.</string>
+            </property>
+            <property name="text">
+             <string>Reset pitch bend for VST3 plugins when they are loaded</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>

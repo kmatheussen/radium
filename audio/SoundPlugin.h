@@ -376,6 +376,13 @@ typedef struct SoundPluginType{
   void (*set_note_pitch)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
   void (*set_note_pan)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
   void (*send_raw_midi_message)(struct SoundPlugin *plugin, int block_delta_time, uint32_t msg);
+
+  // Optional. Called after the plugin has been created and all its state has
+  // been loaded. Used to send a MIDI pitch-bend reset to VST3 plugins that
+  // otherwise start with pitch bend at its minimum value instead of in the
+  // center. Must be called from the main thread.
+  void (*send_pitch_reset)(struct SoundPlugin *plugin);
+
   void (*stop_note)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
 
   void (*player_is_stopped)(struct SoundPlugin *plugin); // Called when player is stopped and after all notes in all instruments have been turned off. May be NULL.

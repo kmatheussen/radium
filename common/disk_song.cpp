@@ -84,6 +84,7 @@ DC_start("SONG");
         DC_SSB("implicitly_mute_plugin_MIDI", song->RT_implicitly_mute_plugin_MIDI);
 
 	DC_SSB("use_old_buggy_faust_note_release_behavior", song->RT_use_old_buggy_faust_note_release_behavior);
+	DC_SSB("send_vst3_pitch_reset_when_loading", song->send_vst3_pitch_reset_when_loading);
 
         DC_SSI("default_num_bus_channels", song->default_num_bus_channels);
         
@@ -124,7 +125,7 @@ struct Song *LoadSong(void){
                 "SEQUENCER",
                 "COMMENT"
 	};
-	const char *vars[20]={
+	const char *vars[21]={
 		"num_blocks",
 		"length",
 		"songname",
@@ -144,7 +145,8 @@ struct Song *LoadSong(void){
                 "implicitly_mute_plugin_MIDI",
                 "default_num_bus_channels",
                 "glissando_behavior",
-		"use_old_buggy_faust_note_release_behavior"
+		"use_old_buggy_faust_note_release_behavior",
+		"send_vst3_pitch_reset_when_loading"
                 //"use_sequencer_timing"
 	};
 	struct Song *song=SONG_create();
@@ -160,6 +162,7 @@ struct Song *LoadSong(void){
         song->RT_implicitly_mute_plugin_MIDI = false; // compatibility with older songs
 
 	song->RT_use_old_buggy_faust_note_release_behavior = true; // compatibility with older songs
+	song->send_vst3_pitch_reset_when_loading = false; // compatibility with older songs
 	
         MIDI_SetThroughPatch(NULL);
           
@@ -184,7 +187,7 @@ struct Song *LoadSong(void){
 
         COMMENT_reset();
 
-        GENERAL_LOAD(7,20)
+        GENERAL_LOAD(7,21)
 
 obj0:
 	DC_ListAdd1(&song->tracker_windows,LoadWindow());
@@ -303,7 +306,9 @@ var19:
 	song->RT_use_old_buggy_faust_note_release_behavior = DC_LoadB();
 	goto start;
 var20:
- var21:
+	song->send_vst3_pitch_reset_when_loading = DC_LoadB();
+	goto start;
+var21:
         
 error:
 end:
