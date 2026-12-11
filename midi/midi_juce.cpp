@@ -86,8 +86,52 @@ struct MidiInputPortOs : juce::MidiInputCallback{
 
     const juce::uint8* raw = message.getRawData();
     int length = message.getRawDataSize();
+
+    if(length < 1)
+      return;
       
-    if(length==1)
+    // Check for sysEx before checking the length. A sysEx can be as short as
+    // two bytes (0xf0 0xf7), and radium::MidiMessage only has a special
+    // constructor for sysEx, not for short messages starting with 0xf0.
+    if(raw[0]==0xf0){
+
+      // juce::MidiDataConcatenator only calls us for complete sysEx messages.
+      if(length < 2 || raw[length-1] != 0xf7){
+        R_ASSERT_NON_RELEASE(false);
+        return;
+      }
+
+#if !defined(RELEASE)
+      printf("Received MIDI sysex. Name: \"%s\". Length: %d:", _port_name->name, length);
+      for(int i=0;i<length;i++)
+        printf(" %x", raw[i]);
+      printf("\n");
+#endif
+
+      // juce::MidiMessage stores messages that are not larger than
+      // sizeof(RT_Mem<uint8>*) bytes inline in the MidiMessage object, and
+      // getRT_Mem() returns NULL for those. Copy the data into an RT_Mem
+      // buffer of our own in that case.
+      RT_Mem<uint8_t> *sysex_data = message.getRT_Mem();
+      RT_Mem<uint8_t> *allocated_sysex_data = NULL;
+
+      if (sysex_data==NULL){
+        allocated_sysex_data = RT_alloc<uint8_t>(length, "MidiInputPortOs::handleIncomingMidiMessage");
+        memcpy(RT_data(allocated_sysex_data), raw, length);
+        sysex_data = allocated_sysex_data;
+      }
+
+      {
+        radium::MidiMessage message2(sysex_data, length);
+
+        // message2 has made its own reference to the data.
+        if (allocated_sysex_data!=NULL)
+          RT_free(allocated_sysex_data, "MidiInputPortOs::handleIncomingMidiMessage");
+
+        MIDI_InputMessageHasBeenReceived(_port_name, message2);
+      }
+
+    } else if(length==1)
       MIDI_InputMessageHasBeenReceived(_port_name, radium::MidiMessage(raw[0],0,0));
     else if(length==2)
       MIDI_InputMessageHasBeenReceived(_port_name, radium::MidiMessage(raw[0],raw[1],0));
