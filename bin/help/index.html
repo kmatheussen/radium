@@ -2427,7 +2427,7 @@ const hw_mixer_ctrls_text = `
 Radium supports MIDI controllers that implement the <b>Mackie Control Universal</b>
 (MCU) protocol. This includes the original Mackie Control, Behringer X-Touch in
 MCU mode, and many other MCU-compatible surfaces. The current implementation has
-mainly been developed and tested with a Behringer X-Touch.
+only been developed and tested with a Behringer X-Touch.
 
 <p>
 MCU support is configured in <b>Edit -&gt; Preferences -&gt; HW Mixer Ctrls</b>.
@@ -2436,31 +2436,82 @@ MCU support is configured in <b>Edit -&gt; Preferences -&gt; HW Mixer Ctrls</b>.
 <OL>
   <LI>Set the controller to <b>MCU</b> or <b>Mackie Control</b> mode. HUI mode is not supported.
   <LI>Connect the controller, and make sure its MIDI input port is available to Radium.
-  <LI>Open <b>Edit -&gt; Preferences -&gt; HW Mixer Ctrls -&gt; MCU</b>.
-  <LI>Select the controller's MIDI input port in the <b>MIDI port</b> selector.
+  <LI>Open <b>Edit -&gt; Preferences -&gt; HW Mixer Ctrls</b>.
+  <LI>In the <b>Units</b> table, find the controller's MIDI port and set its <b>Type</b> (see below).
     <UL>
-      <LI>The selector lists Radium's configured MIDI input ports and other MIDI input ports currently available on the system.
-      <LI>Selecting a port that is not already configured in Radium adds it automatically.
+      <LI>The table lists Radium's configured MIDI input ports and other MIDI input ports currently available on the system.
+      <LI>Giving a port a type also adds it to Radium's MIDI input ports.
+      <LI>Ports with the type <b>Not used</b> are disabled (the type selector itself stays usable). Their mode checkboxes are unchecked and greyed out.
     </UL>
   <LI>MCU feedback, motor faders, LEDs and displays are sent to the MIDI output port with the same name as the selected input port. If no matching output port exists, faders will not move and the display will not update.
 </OL>
 
 <p>
-Radium sends the Mackie Control wakeup message when the output port is opened.
-Some controllers need this before they accept motor, LED or display messages.
+Radium sends the Mackie Control wakeup message when the output port is opened,
+and turns off all LEDs so that nothing is left over from another program. Some
+controllers need this before they accept motor, LED or display messages.
 
-<h3>The three modes</h3>
+<h3>Units, extenders and single-fader devices</h3>
+<p>
+Several MCU-compatible devices can be used together. The <b>Type</b> column in the
+<b>Units</b> table says what each MIDI port controls:
 
-Use the <b>Enable for</b> row to enable or disable the MCU separately for the
-<b>Editor</b>, the <b>Mixer</b>, and the <b>Sequencer</b>. This makes it possible
-to use the controller for only some parts of Radium, or to leave room for another
-controller or workflow. All three are enabled by default.
+<UL>
+  <LI><b>Not used</b>: the port is not used by the MCU.
+  <LI><b>Main unit</b>: 8 channel faders plus the master fader.
+  <LI><b>Extender 1</b> - <b>Extender 3</b>: 8 faders without a master fader.
+      Extender 1 is the leftmost unit, Extender 2 the next one, and so on.
+  <LI><b>Single fader (X-Touch One)</b>: a unit with one fader and no master fader.
+      Its fader and display follow the selected item instead of a bank position:
+      the current editor track in editor mode, and the current instrument in mixer
+      mode. Sequencer mode has no selection, so there it falls back to the bank
+      position.
+</UL>
 
 <p>
-The active mode follows keyboard focus. If the focused mode is disabled, Radium
-switches the controller to another enabled mode instead. When only one mode is
-enabled, the controller stays in that mode regardless of which Radium window has
-focus.
+All units together form one surface: banking moves all units at once, and each
+unit shows its own block of 8 consecutive strips. A whole-bank move steps by 8
+times the number of units that show 8 faders.
+
+<p>
+A unit that is not enabled for the current mode does not take up space, so the
+units that <i>are</i> enabled always start at the bank position. If one unit is
+enabled for the mixer only and another for the sequencer only, they both show
+the first 8 strips in their respective mode.
+
+<p>
+<b>Extender 1</b> is the leftmost unit, then <b>Extender 2</b>, and so on; the
+main unit sits to the right of the extenders. The order of the rows in the table
+does not matter, and neither does the order of the MIDI ports.
+
+<p>
+Each unit can be enabled separately for the <b>Editor</b>, the <b>Mixer</b> and the
+<b>Sequencer</b> with the three checkboxes in the table. All three are enabled by
+default. See <a href="#three_modes">The three modes</a> below.
+
+<p>
+  Note: No real extender or single fader units have been tested while developing the program, and using more than one real main board has not been tested either.
+  However, it has been tested with virtual devices, so there's a fairly large chance that the current implementation works. But if it doesn't, please report it!
+  
+
+<h3 id="three_modes">The three modes</h3>
+
+Each unit has an <b>Editor</b>, a <b>Mixer</b> and a <b>Sequencer</b> checkbox in
+the <b>Units</b> table. A unit only responds to the part of Radium it is enabled
+for. All three are enabled by default.
+
+<p>
+The current mode follows keyboard focus: the editor, mixer or sequencer window
+that has focus decides what the units show. If a unit has only been configured
+to use one mode, it normally keeps showing that mode when keyboard focus moves.
+
+<p>
+The jog wheel and the transport buttons work regardless of the enabled modes.
+If only one mode is enabled for the unit, the button to the left of the display
+can override the configuration and switch the unit between all three modes.
+Selecting the configured mode again returns to normal keyboard-focus following.
+If two or three modes are enabled for the unit, the button only switches between
+the enabled modes.
 
 <h3>Sequencer mode</h3>
 <UL>
@@ -2469,20 +2520,23 @@ focus.
   <LI>Pushing a V-Pot resets the pan to center.
   <LI>Mute, Solo, Record and Select control the corresponding seqtracks.
   <LI>Record arms/disarms recording for the seqtrack.
-  <LI>Track panels show the seqtrack number and name, volume, and seqtrack/instrument color.
+  <LI>The display shows the seqtrack number and name, volume, and seqtrack/instrument color.
   <LI>VU meters show the audio output of the seqtrack's instrument.
 </UL>
 
 <h3>Editor mode</h3>
 <UL>
-  <LI>Channel faders control the volume of the editor tracks in the current bank.
+  <LI>Channel faders control the volume of the editor tracks.
   <LI>V-Pots adjust track pan.
   <LI>Pushing a V-Pot toggles pan on/off.
   <LI>Mute toggles the track's enabled/muted state. The LED is lit when the track is disabled.
   <LI>Select makes the corresponding editor track the current track.
-  <LI>Touching a fader can also select its editor track. This is configured with
-      <b>Fader touch selects track</b> in the preferences.
-  <LI>Track panels show the track/instrument name, volume, and color. VU meters show the instrument's audio output.
+  <LI>Tapping a fader (touching it and letting go without moving it) can select
+      its editor track. This is disabled by default and can be enabled with
+      <b>Fader touch selects track</b> in the preferences. Dragging a fader never
+      selects a track, and the option never applies to single-fader units.
+  <LI>The display shows the track/instrument name, volume, and color.
+  <LI>VU meters show the instrument's audio output.
   <LI>Solo and Record are not used in editor mode.
 </UL>
 
@@ -2497,7 +2551,7 @@ focus.
   <LI>Solo toggles the instrument's solo state. The Solo LED is lit while the instrument is soloed.
   <LI>V-Pots adjust the instrument's pan. Pushing a V-Pot resets the pan to center.
   <LI>Select makes the corresponding mixer strip the current instrument. The Select LED shows the current instrument.
-  <LI>Track panels show the 1-based mixer track number and instrument name, volume in dB, and instrument color.
+  <LI>The display shows track number and instrument name, volume in dB, and instrument color.
   <LI>VU meters show the mixer strip's audio output.
 </UL>
 
@@ -2507,9 +2561,46 @@ The ninth or master fader is global and works in all modes. It controls
 <b>System Out -&gt; System In</b>, i.e. the final master output volume. It does
 not control the Main Bus volume.
 
+<p>
+The master fader only exists on the <b>main unit</b>; extenders and single-fader
+units do not have one.
+
+<h3>Fader feedback</h3>
+<p>
+A motor fader has an internal <i>target position</i>. According to the Mackie
+Control specification, the host must send each received fader position back,
+because that reply updates the target. If it is never sent, the motor can pull
+the fader back after a short timeout.
+
+<p>
+Radium has two ways of doing this, selected with <b>Send fader positions back
+immediately</b> in the <b>Faders</b> group in the preferences. It is off by
+default:
+
+<UL>
+  <LI><b>Off (default):</b> while a fader is being moved, Radium applies the new
+      position to the track but sends nothing back to the motor, so the motor
+      cannot fight your hand. About 150 ms after the movement stops, the current
+      position is sent back once, which synchronizes the fader's internal target.
+      This works well on the X-Touch.
+  <LI><b>On:</b> every received fader position is echoed back immediately, as the
+      Mackie Control specification requires. Use this if faders drift or are
+      pulled back between movements while you hold them, for instance on a
+      controller without touch-sensitive faders, or if the fader's motor timeout
+      is shorter than 150 ms. On boards like the X-Touch the motor may then fight
+      your hand while dragging.
+</UL>
+
+<p>
+Note that the 150 ms are counted from the last movement, not from releasing the
+fader. If a controller's motor timeout is shorter than that, its faders can
+slowly be pulled back while you hold them still in the middle of a drag. Enable
+<b>Send fader positions back immediately</b> in that case.
+
 <h3>Bank and channel buttons</h3>
 <UL>
-  <LI>Bank Left/Right move by 8 strips. Channel Left/Right move by 1 strip.
+  <LI>Bank Left/Right move by 8 strips per unit, i.e. the whole visible surface. Channel Left/Right move by 1 strip.
+  <LI>All units share one bank position: channel 1 of the leftmost unit is the first strip of the bank, and the main unit continues where the previous unit ends.
   <LI>Banking follows all seqtracks, editor tracks, or mixer strips, independently of what is currently visible.
   <LI>Each mode has its own independent bank position. Switching focus between editor, mixer and sequencer restores that mode's previous bank position.
   <LI>Bank positions are not saved in the song and start at the first strip when Radium starts.
@@ -2519,7 +2610,7 @@ not control the Main Bus volume.
 <UL>
   <LI><b>Play</b> starts or pauses the song. When paused, the Play LED blinks while playing and is solid while stopped/paused.
   <LI><b>Stop</b> stops playback and returns the song position to where playback last started.
-  <LI><b>Rewind</b> and <b>Forward</b> jump to the previous or next sequencer marker. Song start and song end are also marker positions.
+  <LI><b>Rewind</b> and <b>Forward</b> jump to the previous or next sequencer marker, song start, or song end.
   <LI><b>Record</b> toggles punch recording. The Record LED is lit while punching is enabled.
   <LI>Transport controls work regardless of the selected MCU mode.
 </UL>
@@ -2530,17 +2621,18 @@ not control the Main Bus volume.
   <LI>Moving the jog wheel moves the song position to the next or previous grid position.
   <LI>Moving backwards from inside a bar goes to the previous bar boundary.
   <LI>Jogging stops at the song end. It does not move past it.
-  <LI>Grid stepping is used instead of audio scrubbing/shuttle. The Scrub button is currently a normal assignable button.
+  <LI>Audio scrubbing/shuttle is not supported in radium. The Scrub button is currently a normal assignable button.
 </UL>
 
 <h3>Main display</h3>
 <UL>
   <LI>The main display shows either SMPTE timecode at 25 fps or bars/beats/ticks.
-  <LI>The button on the <b>left</b> side of the display cycles keyboard focus: editor -&gt; mixer -&gt; sequencer -&gt; editor. On controllers that have an LED for this button, it is lit while focus switching is available and turns off while the button is pressed. The X-Touch display-side buttons themselves are not backlit.
-  <LI>The button on the <b>right</b> side of the display toggles between SMPTE and bars/beats. On controllers that have an LED for this button, it is lit while display switching is available and turns off while the button is pressed.
+  <LI>The button on the <b>left</b> side of the display cycles keyboard focus: editor -&gt; mixer -&gt; sequencer -&gt; editor. On controllers that have a LED for this button, it is lit while focus switching is available and turns off while the button is pressed. The X-Touch display-side buttons themselves are not backlit.
+  <LI>The button on the <b>right</b> side of the display toggles between SMPTE and bars/beats. On controllers that have a LED for this button, it is lit while display switching is available and turns off while the button is pressed.
   <LI>The SMPTE and BEATS LEDs show the current display mode.
-  <LI>The SOLO LED is lit while at least one instrument is soloed.
-  <LI>The two-character assignment display shows the current mode: <b>SE</b> for the sequencer, a large <b>M</b> (made from both digits) for the mixer, and <b>Ed</b> for the editor.
+  <LI>The SOLO LED blinks while at least one instrument is soloed.
+  <LI>The two-character assignment display shows the current mode: <b>SE</b> for the sequencer, a large <b>M</b> (made from both digits) for the mixer, and <b>Ed</b> for the editor. It is blank when the unit is idle.
+  <LI>Short status messages such as <b>Editor</b>, <b>Mixer</b>, <b>Sequencer</b>, <b>Bars + Beats</b> and <b>Recalibrate faders</b> are shown on the track panels for half a second, with a white backlight.
 </UL>
 
 <h3>Track panels and colors</h3>
@@ -2572,20 +2664,21 @@ Marker/Nudge/Cycle/Drop/Replace/Click/Solo, cursor buttons, and Scrub. Buttons
 with dedicated MCU behavior (bank/channel, Mute/Solo/Record/Select, transport,
 V-Pot push, and the left and right display buttons) are not keybinding-assignable.
 
-<h3>Limitations and quirks</h3>
+<h3>Summary of limitations and quirks</h3>
 <UL>
-  <LI><b>MCU extenders are not supported yet.</b> Only one MCU-compatible control surface can be used at a time.
+  <LI>Extenders and single-fader units are implemented according to the MCU specification, but have not been tested on real hardware yet. The X-TOUCH version of the main unit (8 faders/master fader/main buttons/jog wheel) is what the implementation has been developed and tested with.
   <LI>HUI mode is not supported.
   <LI><b>Flip</b> mode is not implemented. The Flip button is available as a normal assignable button.
   <LI>Audio scrub/shuttle is not implemented. The Scrub button is available as a normal assignable button.
   <LI>Editor mode does not use Solo or Record.
-  <LI>The MCU display backlight command is not implemented. Many devices, including the X-Touch, do not expose it.
-  <LI>The MCU uses a calibration curve matching the printed Mackie/X-Touch fader scale. The top of the fader can reach +10 dB.
+  <LI>For values above 0 dB, we use what's printed on the X-Touch fader scale (it goes up to +10 dB). For values below 0 dB, we also follow what's printed on the board down to -30 dB, but below -30 dB we do a linear conversion down to -inf dB instead of following what's printed on the board.
 </UL>
 
 <h3>Troubleshooting</h3>
 <UL>
   <LI><b>No faders, LEDs or display updates:</b> check that the controller is in MCU mode and that the matching output port exists with the same name as the selected input port.
+  <LI><b>Nothing happens when a control is touched, but some feedback still arrives:</b> the unit is probably not enabled for the mode of the focused window. Check the <b>Editor</b>/<b>Mixer</b>/<b>Sequencer</b> checkboxes for that unit, and that the port is not set to <b>Not used</b>. The two-character display is blank when the unit is idle. Note that the jog wheel and the transport buttons keep working in that state.
+  <LI><b>Nothing at all is received, although Radium sends to the controller:</b> the controller's own MIDI output may have stopped. Check with a MIDI monitor (for instance <code>aseqdump -p &lt;client&gt;:&lt;port&gt;</code>) whether the device sends anything; if not, power cycle the controller or reconnect its USB cable.
   <LI><b>Faders do not land accurately:</b> use <b>Recalibrate faders</b> in the preferences.
   <LI><b>A keybinding button does not light up:</b> make sure the keybinding is assigned for this MCU port and the current focus context. Only the assignable buttons above use keybinding LEDs.
 </UL>

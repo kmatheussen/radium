@@ -137,3 +137,9 @@ void MIDI_set_editor_input_port_is_mcu(const char *name, bool is_mcu);
 // Reconnects saved editor input ports whose devices have appeared, and closes
 // ports whose devices have disappeared. Must be called from the main thread.
 void MIDI_check_editor_input_ports_availability(void);
+
+// Port names are stored in the settings file, which trims values and treats
+// '#', ';' and the like specially. These functions make a port name safe to
+// store (percent-encoding), and turn it back into the real name.
+void MIDI_encode_port_name(const char *name, char *encoded, int encoded_size);
+void MIDI_decode_port_name(const char *encoded, char *decoded, int decoded_size);

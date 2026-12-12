@@ -48,6 +48,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QDir>
 #include <QHeaderView>
 #include <QTableWidget>
+#include <QStyledItemDelegate>
+#include <QPainterPath>
+#include <QMouseEvent>
+
+#include <algorithm>
 
 #include "../common/nsmtracker.h"
 #include "../common/hashmap_proc.h"
@@ -453,6 +458,95 @@ public:
 
 };
 
+// Delegate for the Editor/Mixer/Sequencer columns in the MCU unit table. The
+// check box fills the whole cell, and the whole cell toggles it.
+class McuModeDelegate : public QStyledItemDelegate
+{
+public:
+	McuModeDelegate(QObject *parent)
+		: QStyledItemDelegate(parent)
+	{
+	}
+
+	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+	{
+		QStyleOptionViewItem opt = option;
+		initStyleOption(&opt, index);
+
+		const QWidget *widget = opt.widget;
+		QStyle *style = widget != NULL ? widget->style() : QApplication::style();
+
+		// Draw the normal cell background, but without Qt's small check indicator.
+		opt.features &= ~QStyleOptionViewItem::HasCheckIndicator;
+		style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+		const bool enabled = (opt.state & QStyle::State_Enabled) != 0;
+		const bool checked = opt.checkState == Qt::Checked;
+		const QPalette::ColorGroup color_group = enabled ? QPalette::Active : QPalette::Disabled;
+
+		// Leave room for the table grid lines, but fill the rest of the cell.
+		const QRectF rect = QRectF(option.rect).adjusted(2.5, 2.5, -2.5, -2.5);
+
+		if (rect.width() <= 0 || rect.height() <= 0)
+			return;
+
+		const QColor base_color = opt.palette.color(color_group, QPalette::Base);
+		const QColor frame_color = opt.palette.color(color_group, QPalette::Mid);
+		const QColor check_color = opt.palette.color(color_group, QPalette::Text);
+
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing, true);
+
+		painter->fillRect(rect, base_color);
+		painter->setPen(QPen(frame_color, 1.0));
+		painter->drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5));
+
+		if (checked)
+		{
+			const qreal height = rect.height();
+			const qreal width = height * 0.7;
+			const QRectF check_rect(rect.center().x() - width / 2.0, rect.center().y() - height / 2.0 + height * 0.05,
+			                        width, height * 0.55);
+
+			QPainterPath path;
+			path.moveTo(check_rect.left(), check_rect.center().y() + check_rect.height() * 0.08);
+			path.lineTo(check_rect.left() + check_rect.width() * 0.3, check_rect.bottom());
+			path.lineTo(check_rect.right(), check_rect.top());
+
+			painter->setPen(QPen(check_color, qMax<qreal>(1.5, height * 0.13),
+			                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			painter->drawPath(path);
+		}
+
+		painter->restore();
+	}
+
+	bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index) override
+	{
+		if (event->type() == QEvent::MouseButtonRelease)
+		{
+			QMouseEvent *mouse_event = static_cast<QMouseEvent*>(event);
+
+			if (mouse_event->button() == Qt::LeftButton)
+			{
+				const Qt::ItemFlags flags = model->flags(index);
+
+				// Disabled rows ("Not used") can not be toggled.
+				if ((flags & Qt::ItemIsEnabled) != 0 && (flags & Qt::ItemIsUserCheckable) != 0)
+				{
+					const bool is_checked = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
+
+					model->setData(index, is_checked ? Qt::Unchecked : Qt::Checked, Qt::CheckStateRole);
+
+					return true; // handled, so the base class does not toggle it again
+				}
+			}
+		}
+
+		return QStyledItemDelegate::editorEvent(event, model, option, index);
+	}
+};
+
 class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   Q_OBJECT
 
@@ -467,12 +561,10 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   QCheckBox *mcu_editor_touch_select = NULL;
   QCheckBox *mcu_reset_on_exit = NULL;
   QSlider *mcu_touch_sensitivity = NULL;
+  QCheckBox *mcu_immediate_feedback = NULL;
   QCheckBox *mcu_backlight = NULL;
   QTableWidget *mcu_units_table = NULL;
   bool _updating_mcu_units = false;
-  QCheckBox *mcu_enable_editor = NULL;
-  QCheckBox *mcu_enable_mixer = NULL;
-  QCheckBox *mcu_enable_sequencer = NULL;
   MyColorDialog _color_dialog;
   Vst_paths_widget *vst_widget = new Vst_paths_widget;
   
@@ -531,38 +623,43 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       QGroupBox *port_group = new QGroupBox("Units", mcu_group);
       QVBoxLayout *port_layout = new QVBoxLayout(port_group);
 
-      QLabel *units_note = new QLabel("Set the type of each MIDI port: one main unit, and optional extenders to its left.\n"
-                                     "Note: Extender and single-fader devices have not been tested on real hardware yet; "
-                                     "their support is implemented according to the MCU specifications.", port_group);
+      QLabel *units_note = new QLabel("Set the type of each MIDI port. Extender 1 is the leftmost unit, then\n"
+                                     "Extender 2, and so on. Note: Extender and single-fader devices (including X-TOUCH One) have not been\n"
+                                     "tested on real hardware yet. However, their support is implemented according to the\n"
+                                     "MCU specifications.", port_group);
       units_note->setWordWrap(true);
       port_layout->addWidget(units_note);
 
       mcu_units_table = new QTableWidget(port_group);
-      mcu_units_table->setColumnCount(2);
-      mcu_units_table->setHorizontalHeaderLabels({QStringLiteral("MIDI port"), QStringLiteral("Type")});
+      mcu_units_table->setColumnCount(5);
+      mcu_units_table->setHorizontalHeaderLabels({QStringLiteral("MIDI port"), QStringLiteral("Type"),
+                                                  QStringLiteral("Editor"), QStringLiteral("Mixer"), QStringLiteral("Sequencer")});
       mcu_units_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-      mcu_units_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+      for(int c=1 ; c<5 ; c++)
+        mcu_units_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
       mcu_units_table->verticalHeader()->hide();
       mcu_units_table->setSelectionMode(QAbstractItemView::NoSelection);
       mcu_units_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
       mcu_units_table->setMinimumHeight(120);
-      mcu_units_table->setToolTip("The main unit has 8 faders and the master fader. Each extender adds another 8 faders to its left; Extender 1 is the leftmost unit.");
+      mcu_units_table->setToolTip("The main unit has 8 faders and the master fader.\n"
+								  "Each extender adds another 8 faders; Extender 1 is the leftmost unit,\n"
+								  "then Extender 2, and so on.");
+
+      McuModeDelegate *mode_delegate = new McuModeDelegate(mcu_units_table);
+
+      for(int c=2 ; c<5 ; c++)
+        mcu_units_table->setItemDelegateForColumn(c, mode_delegate);
+
       port_layout->addWidget(mcu_units_table);
 
       mcu_group_layout->addWidget(port_group);
 
-      QGroupBox *enable_group = new QGroupBox("Enable for", mcu_group);
-      QHBoxLayout *enable_layout = new QHBoxLayout(enable_group);
+      // Two columns below the unit table, so that the dialog does not get too
+      // tall. A grid keeps the rows of the two columns aligned.
+      QGridLayout *columns_layout = new QGridLayout;
 
-      mcu_enable_editor = new QCheckBox("Editor", enable_group);
-      mcu_enable_mixer = new QCheckBox("Mixer", enable_group);
-      mcu_enable_sequencer = new QCheckBox("Sequencer", enable_group);
-      enable_layout->addWidget(mcu_enable_editor);
-      enable_layout->addWidget(mcu_enable_mixer);
-      enable_layout->addWidget(mcu_enable_sequencer);
-      enable_layout->addStretch(1);
-
-      mcu_group_layout->addWidget(enable_group);
+      columns_layout->setColumnStretch(0, 1);
+      columns_layout->setColumnStretch(1, 1);
 
       QGroupBox *jog_group = new QGroupBox("Jog wheel", mcu_group);
       QVBoxLayout *jog_layout = new QVBoxLayout(jog_group);
@@ -572,7 +669,7 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       jog_layout->addWidget(mcu_jog_beat);
       jog_layout->addWidget(mcu_jog_bar);
 
-      mcu_group_layout->addWidget(jog_group);
+      columns_layout->addWidget(jog_group, 0, 1);
 
       QGroupBox *display_group = new QGroupBox("Main display", mcu_group);
       QVBoxLayout *display_layout = new QVBoxLayout(display_group);
@@ -586,7 +683,7 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       mcu_backlight->setToolTip("Turn the LCD backlight on or off.");
       display_layout->addWidget(mcu_backlight);
 
-      mcu_group_layout->addWidget(display_group);
+      columns_layout->addWidget(display_group, 0, 0);
 
       QGroupBox *editor_group = new QGroupBox("Editor", mcu_group);
       QVBoxLayout *editor_layout = new QVBoxLayout(editor_group);
@@ -594,39 +691,52 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       mcu_editor_touch_select = new QCheckBox("Fader touch selects track", editor_group);
       editor_layout->addWidget(mcu_editor_touch_select);
 
-      mcu_group_layout->addWidget(editor_group);
+      columns_layout->addWidget(editor_group, 1, 0);
 
-      QGroupBox *touch_group = new QGroupBox("Fader touch", mcu_group);
-      QHBoxLayout *touch_layout = new QHBoxLayout(touch_group);
+      QGroupBox *touch_group = new QGroupBox("Faders", mcu_group);
+      QVBoxLayout *touch_layout = new QVBoxLayout(touch_group);
 
-      QLabel *touch_label = new QLabel("Sensitivity:", touch_group);
+      mcu_immediate_feedback = new QCheckBox("Send fader positions back immediately", touch_group);
+      mcu_immediate_feedback->setToolTip("Send each received fader position back to the board right away, as the\n"
+                                         "Mackie Control specification requires. This is needed on boards that do not\n"
+                                         "report fader touch reliably, but for some or all boards (at least the X-Touch) the motor\n"
+                                         "may fight your hand while dragging. TL;DR: On X-Touch boards, it seems best to turn it off.\n"
+                                         "on other boards we don't know yet.");
+      touch_layout->addWidget(mcu_immediate_feedback);
+
+      QHBoxLayout *touch_row = new QHBoxLayout;
+      QLabel *touch_label = new QLabel("Fader touch sensitivity:", touch_group);
       mcu_touch_sensitivity = new QSlider(Qt::Horizontal, touch_group);
       mcu_touch_sensitivity->setRange(0, 9);
       mcu_touch_sensitivity->setPageStep(1);
-      mcu_touch_sensitivity->setToolTip("How hard a fader must be touched before the touch sensor reacts. "
+      mcu_touch_sensitivity->setToolTip("How hard a fader must be touched before the touch sensor reacts.\n"
                                         "Lower it if the motor fights your hand, raise it if touches are not detected.");
-      touch_layout->addWidget(touch_label);
-      touch_layout->addWidget(mcu_touch_sensitivity, 1);
+      touch_row->addWidget(touch_label);
+      touch_row->addWidget(mcu_touch_sensitivity, 1);
+      touch_layout->addLayout(touch_row);
 
-      mcu_group_layout->addWidget(touch_group);
+      QPushButton *recalibrate_faders_button = new QPushButton("Recalibrate faders", touch_group);
+      recalibrate_faders_button->setToolTip("Recalibrate the motorized faders on the MCU.\n"
+											"This is a hardware command and may move the faders.");
+
+      QHBoxLayout *recalibrate_faders_layout = new QHBoxLayout;
+      recalibrate_faders_layout->addWidget(recalibrate_faders_button);
+      recalibrate_faders_layout->addStretch(1);
+      touch_layout->addLayout(recalibrate_faders_layout);
+
+      columns_layout->addWidget(touch_group, 1, 1);
 
       QGroupBox *exit_group = new QGroupBox("Exit", mcu_group);
       QVBoxLayout *exit_layout = new QVBoxLayout(exit_group);
 
       mcu_reset_on_exit = new QCheckBox("Reset board on exit", exit_group);
-      mcu_reset_on_exit->setToolTip("Turn off all LEDs, clear the display, the V-Pot rings and the meters when Radium quits.");
+      mcu_reset_on_exit->setToolTip("Turn off all LEDs, clear the display, the V-Pot rings and\n"
+									"the meters when Radium quits.");
       exit_layout->addWidget(mcu_reset_on_exit);
 
-      mcu_group_layout->addWidget(exit_group);
+      columns_layout->addWidget(exit_group, 2, 0);
 
-      QPushButton *recalibrate_faders_button = new QPushButton("Recalibrate faders", mcu_group);
-      recalibrate_faders_button->setToolTip("Recalibrate the motorized faders on the MCU. This is a hardware command and may move the faders.");
-
-      QHBoxLayout *recalibrate_faders_layout = new QHBoxLayout;
-      recalibrate_faders_layout->addWidget(recalibrate_faders_button);
-      recalibrate_faders_layout->addStretch(1);
-
-      mcu_group_layout->addLayout(recalibrate_faders_layout);
+      mcu_group_layout->addLayout(columns_layout);
 
       mcu_layout->addWidget(mcu_group);
       mcu_layout->addStretch(1);
@@ -636,30 +746,6 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
       connect(recalibrate_faders_button, &QPushButton::clicked, this, []()
       {
         MCU_recalibrate_faders();
-      });
-
-      connect(mcu_enable_editor, &QCheckBox::toggled, this, [this](bool checked)
-      {
-        if (_initing || _is_updating_widgets)
-          return;
-
-        MCU_set_editor_enabled(checked);
-      });
-
-      connect(mcu_enable_mixer, &QCheckBox::toggled, this, [this](bool checked)
-      {
-        if (_initing || _is_updating_widgets)
-          return;
-
-        MCU_set_mixer_enabled(checked);
-      });
-
-      connect(mcu_enable_sequencer, &QCheckBox::toggled, this, [this](bool checked)
-      {
-        if (_initing || _is_updating_widgets)
-          return;
-
-        MCU_set_sequencer_enabled(checked);
       });
 
       connect(mcu_jog_beat, &QRadioButton::toggled, this, [this](bool checked)
@@ -708,6 +794,14 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           return;
 
         MCU_set_touch_sensitivity(value);
+      });
+
+      connect(mcu_immediate_feedback, &QCheckBox::toggled, this, [this](bool checked)
+      {
+        if (_initing || _is_updating_widgets)
+          return;
+
+        MCU_set_immediate_fader_feedback(checked);
       });
 
       connect(mcu_backlight, &QCheckBox::toggled, this, [this](bool checked)
@@ -887,6 +981,222 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
   }
 #endif
   
+  // One row in the MCU "Units" table.
+  struct McuRow {
+    QByteArray name;
+    int type = -1;      // -1 = not used, otherwise MCU_UNIT_*
+    int number = 0;     // extender number (1 for "extender1")
+    int modes = MCU_ENABLE_ALL;
+    int saved_pos = -1; // only used when sorting the rows
+  };
+
+  int mcu_row_of_combo(QComboBox *combo)
+  {
+    for(int r=0 ; r<mcu_units_table->rowCount() ; r++){
+      if (mcu_units_table->cellWidget(r, 1) == combo)
+        return r;
+    }
+
+    return -1;
+  }
+
+  QVector<McuRow> read_mcu_table(void)
+  {
+    QVector<McuRow> rows;
+
+    if (mcu_units_table == NULL)
+      return rows;
+
+    for(int r=0 ; r<mcu_units_table->rowCount() ; r++){
+      QTableWidgetItem *name_item = mcu_units_table->item(r, 0);
+      QComboBox *combo = qobject_cast<QComboBox*>(mcu_units_table->cellWidget(r, 1));
+
+      if (name_item == NULL || combo == NULL)
+        continue;
+
+      McuRow row;
+
+      row.name = name_item->text().toUtf8();
+      row.type = combo->currentData().toInt();
+      row.number = combo->itemData(combo->currentIndex(), Qt::UserRole + 1).toInt();
+      row.modes = 0;
+
+      for(int c=0 ; c<3 ; c++){
+        QTableWidgetItem *item = mcu_units_table->item(r, 2 + c);
+
+        if (item != NULL && item->checkState() == Qt::Checked)
+          row.modes |= (c == 0 ? MCU_ENABLE_EDITOR : c == 1 ? MCU_ENABLE_MIXER : MCU_ENABLE_SEQUENCER);
+      }
+
+      rows.push_back(row);
+    }
+
+    return rows;
+  }
+
+  void fill_mcu_table(const QVector<McuRow> &rows)
+  {
+    if (mcu_units_table == NULL)
+      return;
+
+    const bool was_updating_widgets = _is_updating_widgets;
+
+    _is_updating_widgets = true;
+
+    mcu_units_table->setRowCount(0);
+    mcu_units_table->setRowCount(rows.size());
+
+    const int type_bits[3] = {MCU_ENABLE_EDITOR, MCU_ENABLE_MIXER, MCU_ENABLE_SEQUENCER};
+
+    for(int r=0 ; r<rows.size() ; r++){
+      const McuRow &row = rows[r];
+      const bool used = row.type != -1;
+
+      QTableWidgetItem *name_item = new QTableWidgetItem(QString::fromUtf8(row.name));
+      name_item->setFlags(used ? Qt::ItemIsEnabled : Qt::NoItemFlags);
+      mcu_units_table->setItem(r, 0, name_item);
+
+      QComboBox *combo = new QComboBox(mcu_units_table);
+
+      combo->addItem("Not used", -1);
+      combo->addItem("Main unit", MCU_UNIT_MAIN);
+
+      for(int n=1 ; n<=MCU_MAX_EXTENDERS ; n++){
+        combo->addItem(QStringLiteral("Extender %1").arg(n), MCU_UNIT_EXTENDER);
+        combo->setItemData(combo->count() - 1, n, Qt::UserRole + 1);
+      }
+
+      combo->addItem("Single fader (X-Touch One)", MCU_UNIT_SINGLE);
+
+      combo->setCurrentIndex(row.type == MCU_UNIT_EXTENDER
+                             ? find_extender_item(combo, row.number)
+                             : combo->findData(row.type));
+
+      mcu_units_table->setCellWidget(r, 1, combo);
+
+      for(int c=0 ; c<3 ; c++){
+        QTableWidgetItem *item = new QTableWidgetItem();
+        item->setTextAlignment(Qt::AlignCenter);
+        item->setCheckState(used && (row.modes & type_bits[c]) != 0 ? Qt::Checked : Qt::Unchecked);
+        item->setFlags(used ? (Qt::ItemIsEnabled | Qt::ItemIsUserCheckable) : Qt::ItemIsUserCheckable);
+        mcu_units_table->setItem(r, 2 + c, item);
+      }
+
+      connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, combo](int index)
+      {
+        if (_initing || _is_updating_widgets || _updating_mcu_units)
+          return;
+
+        change_mcu_row_type(combo, index);
+      });
+    }
+
+    _is_updating_widgets = was_updating_widgets;
+  }
+
+  // Index of the type combo item for "Extender 'number'".
+  int find_extender_item(QComboBox *combo, int number)
+  {
+    for(int i=0 ; i<combo->count() ; i++){
+      if (combo->itemData(i).toInt() == MCU_UNIT_EXTENDER && combo->itemData(i, Qt::UserRole + 1).toInt() == number)
+        return i;
+    }
+
+    return combo->findData(MCU_UNIT_EXTENDER);
+  }
+
+  // Whether the row currently holds a unit. The mode checkboxes are disabled
+  // for rows that are not used.
+  bool is_mcu_row_used(int r)
+  {
+    QTableWidgetItem *item = mcu_units_table->item(r, 2);
+
+    return item != NULL && (item->flags() & Qt::ItemIsEnabled) != 0;
+  }
+
+  // The type of a row was changed.
+  void change_mcu_row_type(QComboBox *combo, int index)
+  {
+    const int r = mcu_row_of_combo(combo);
+
+    if (r < 0)
+      return;
+
+    QVector<McuRow> rows = read_mcu_table();
+
+    if (r >= rows.size())
+      return;
+
+    // Whether the row was used before this change is read from the mode
+    // checkboxes' enabled state: the combo popup may already have changed the
+    // combo's current value.
+    const bool was_used = is_mcu_row_used(r);
+
+    rows[r].type = combo->itemData(index).toInt();
+    rows[r].number = combo->itemData(index, Qt::UserRole + 1).toInt();
+
+    // A port that starts being used is enabled for all modes.
+    if (rows[r].type != -1 && !was_used)
+      rows[r].modes = MCU_ENABLE_ALL;
+
+    const bool was_updating_mcu_units = _updating_mcu_units;
+
+    _updating_mcu_units = true;
+
+    fill_mcu_table(rows);
+    mcu_units_table->selectRow(r);
+
+    _updating_mcu_units = was_updating_mcu_units;
+
+    write_mcu_units();
+  }
+
+  // Writes the type and mode settings of all MCU units from the table. The
+  // table order is the physical order of the units, from left to right.
+  void write_mcu_units(void)
+  {
+    if (mcu_units_table == NULL)
+      return;
+
+    const QVector<McuRow> rows = read_mcu_table();
+
+    QList<QByteArray> names;
+    QList<int> types;
+    QList<int> numbers;
+    QList<int> modes;
+
+    for(int i=0 ; i<rows.size() ; i++){
+      const QByteArray &name = rows[i].name;
+      const char *name_c = name.constData();
+
+      // A port is an MCU port when it has a type, and a normal MIDI input port
+      // otherwise. Ports that are only available (not added as input ports yet)
+      // have no MCU flag to clear.
+      if (rows[i].type == -1){
+        if (MIDI_has_editor_input_port(name_c) && MIDI_editor_input_port_is_mcu(name_c))
+          MIDI_set_editor_input_port_is_mcu(name_c, false);
+        continue;
+      }
+
+      if (!MIDI_has_editor_input_port(name_c))
+        MIDI_add_editor_input_port_with_flags(name_c, false, true);
+      else if (!MIDI_editor_input_port_is_mcu(name_c))
+        MIDI_set_editor_input_port_is_mcu(name_c, true);
+
+      names.push_back(name);
+      types.push_back(rows[i].type);
+      numbers.push_back(rows[i].number);
+      modes.push_back(rows[i].modes);
+    }
+
+    QVector<const char*> cnames;
+    for(int i=0 ; i<names.size() ; i++)
+      cnames.push_back(names[i].constData());
+
+    MCU_set_units(cnames.constData(), types.constData(), numbers.constData(),
+                  modes.constData(), cnames.size());
+  }
+
   void updateWidgets(){
     _needs_to_update = false;
       
@@ -1411,115 +1721,42 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
           port_names.push_back(name);
       }
 
-      mcu_units_table->setRowCount(port_names.size());
+      // The unit table is in physical order (left to right). Units that are
+      // already configured come first, in their saved order, followed by the
+      // other ports.
+      QVector<McuRow> rows;
 
-      for(int row=0 ; row<port_names.size() ; row++)
+      for(int i=0 ; i<port_names.size() ; i++)
       {
-        const QString name = port_names[row];
-        const QByteArray name_bytes = name.toUtf8();
+        McuRow row;
 
-        QTableWidgetItem *name_item = new QTableWidgetItem(name);
-        name_item->setFlags(name_item->flags() & ~Qt::ItemIsEditable);
-        mcu_units_table->setItem(row, 0, name_item);
+        row.name = port_names[i].toUtf8();
+        row.type = MCU_get_unit_type(row.name.constData());
+        row.number = MCU_get_unit_number(row.name.constData());
+        row.modes = row.type >= 0 ? MCU_get_unit_modes(row.name.constData()) : MCU_ENABLE_ALL;
+        row.saved_pos = MCU_get_unit_position(row.name.constData());
 
-        QComboBox *combo = new QComboBox(mcu_units_table);
-        combo->addItem("Not used", -1);
-        combo->addItem("Main unit", 0);
-
-        for(int i=0 ; i<MCU_MAX_EXTENDERS ; i++)
-          combo->addItem(QString("Extender %1").arg(i+1), i+1);
-
-        combo->addItem("Single fader (X-Touch One)", -2);
-
-        const int type = MCU_is_single_fader_unit(name_bytes.constData())
-          ? -2
-          : MCU_get_unit_index(name_bytes.constData());
-
-        combo->setCurrentIndex(combo->findData(type));
-
-        mcu_units_table->setCellWidget(row, 1, combo);
-
-        // Type values: -2 = single fader unit, -1 = not used, 0 = main unit,
-        // 1.. = extender 1...
-        connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, name_bytes, combo](int index)
-        {
-          if (_initing || _is_updating_widgets || _updating_mcu_units)
-            return;
-
-          const int type = combo->itemData(index).toInt();
-
-          _updating_mcu_units = true;
-
-          // Only one port can have a given type.
-          if (type != -1)
-          {
-            for(int r=0 ; r<mcu_units_table->rowCount() ; r++)
-            {
-              QComboBox *other = qobject_cast<QComboBox*>(mcu_units_table->cellWidget(r, 1));
-
-              if (other != NULL && other != combo && other->currentData().toInt() == type)
-                other->setCurrentIndex(other->findData(-1));
-            }
-          }
-
-          // The port is an MCU port when it has a type, and a normal MIDI input
-          // port otherwise.
-          const char *name_c = name_bytes.constData();
-
-          if (type < 0 && type != -2)
-          {
-            if (MIDI_editor_input_port_is_mcu(name_c))
-              MIDI_set_editor_input_port_is_mcu(name_c, false);
-          }
-          else
-          {
-            if (!MIDI_has_editor_input_port(name_c))
-              MIDI_add_editor_input_port_with_flags(name_c, false, true);
-            else if (!MIDI_editor_input_port_is_mcu(name_c))
-              MIDI_set_editor_input_port_is_mcu(name_c, true);
-          }
-
-          // Build the type -> port mapping from the whole table.
-          QByteArray single_fader;
-          QList<QByteArray> names;
-          for(int i=0 ; i<1+MCU_MAX_EXTENDERS ; i++)
-            names.push_back(QByteArray());
-
-          for(int r=0 ; r<mcu_units_table->rowCount() ; r++)
-          {
-            QComboBox *other = qobject_cast<QComboBox*>(mcu_units_table->cellWidget(r, 1));
-
-            if (other == NULL)
-              continue;
-
-            const int other_type = other->currentData().toInt();
-            QTableWidgetItem *item = mcu_units_table->item(r, 0);
-
-            if (item == NULL)
-              continue;
-
-            if (other_type == -2)
-              single_fader = item->text().toUtf8();
-            else if (other_type >= 0 && other_type < names.size())
-              names[other_type] = item->text().toUtf8();
-          }
-
-          _updating_mcu_units = false;
-
-          QVector<const char*> cnames;
-          for(int i=0 ; i<names.size() ; i++)
-            cnames.push_back(names[i].constData());
-
-          MCU_set_unit_order(cnames.constData(), (int)cnames.size(), single_fader.isEmpty() ? NULL : single_fader.constData());
-        });
+        rows.push_back(row);
       }
-    }
 
-    if (mcu_enable_editor != NULL)
-    {
-      mcu_enable_editor->setChecked(MCU_editor_enabled());
-      mcu_enable_mixer->setChecked(MCU_mixer_enabled());
-      mcu_enable_sequencer->setChecked(MCU_sequencer_enabled());
+      std::stable_sort(rows.begin(), rows.end(), [](const McuRow &a, const McuRow &b)
+      {
+        if (a.saved_pos >= 0 && b.saved_pos >= 0)
+          return a.saved_pos < b.saved_pos;
+
+        return (a.saved_pos >= 0) && (b.saved_pos < 0);
+      });
+
+      fill_mcu_table(rows);
+
+      connect(mcu_units_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item)
+      {
+        if (_initing || _is_updating_widgets || _updating_mcu_units || item == NULL)
+          return;
+
+        if (item->column() >= 2)
+          write_mcu_units();
+      });
     }
 
     if (mcu_jog_beat != NULL)
@@ -1544,6 +1781,9 @@ class Preferences : public RememberGeometryQDialog, public Ui::Preferences {
 
     if (mcu_touch_sensitivity != NULL)
       mcu_touch_sensitivity->setValue(MCU_get_touch_sensitivity());
+
+    if (mcu_immediate_feedback != NULL)
+      mcu_immediate_feedback->setChecked(MCU_immediate_fader_feedback());
 
     if (mcu_backlight != NULL)
       mcu_backlight->setChecked(MCU_get_backlight());

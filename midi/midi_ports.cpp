@@ -524,14 +524,84 @@ static int find_editor_input_port_pos(const char *name){
   return -1;
 }
 
+// Characters that are kept as-is when a port name is stored in the settings
+// file. Everything else, including '%', '#', ';', '=' and control characters,
+// is percent-encoded. Spaces are encoded at the ends, since the settings file
+// trims values. Bytes of UTF-8 sequences are kept as-is.
+static bool is_plain_port_name_char(unsigned char c)
+{
+  if (c >= 0x80)
+    return true;
+
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+    || c == ' ' || c == ':' || c == '.' || c == '_' || c == '/' || c == '('
+    || c == ')' || c == '+' || c == '-';
+}
+
+void MIDI_encode_port_name(const char *name, char *encoded, int encoded_size)
+{
+  const size_t len = strlen(name);
+  int pos = 0;
+
+  for(size_t i=0 ; i<len && pos < encoded_size-4 ; i++)
+  {
+    const unsigned char c = name[i];
+    const bool is_edge_space = c == ' ' && (i == 0 || i == len-1);
+
+    if (is_edge_space || !is_plain_port_name_char(c))
+      pos += snprintf(encoded+pos, encoded_size-pos, "%%%02X", c);
+    else
+      encoded[pos++] = c;
+  }
+
+  encoded[pos] = '\0';
+}
+
+static int hex_to_int(int c)
+{
+  if (c >= '0' && c <= '9')
+    return c - '0';
+
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+
+  return -1;
+}
+
+// A '%' that is not followed by two hex digits is kept as-is, so that names
+// written by hand in the settings file work too.
+void MIDI_decode_port_name(const char *encoded, char *decoded, int decoded_size)
+{
+  int pos = 0;
+
+  for(size_t i=0 ; encoded[i] != '\0' && pos < decoded_size-1 ; i++)
+  {
+    if (encoded[i] == '%' && hex_to_int(encoded[i+1]) >= 0 && hex_to_int(encoded[i+2]) >= 0)
+    {
+      decoded[pos++] = (char)((hex_to_int(encoded[i+1]) << 4) + hex_to_int(encoded[i+2]));
+      i += 2;
+    }
+    else
+    {
+      decoded[pos++] = encoded[i];
+    }
+  }
+
+  decoded[pos] = '\0';
+}
+
 static void update_editor_ports_config_settings(void){
   SETTINGS_write_int("midi_num_inports", g_editor_inports.size());
   
   for(int i = 0 ; i < g_editor_inports.size() ; i++) {
     const EditorInputPort &port = g_editor_inports.at(i);
-    SETTINGS_write_string(talloc_format("midi_input_port_%d",i), port._port_name->name);
+    char encoded[1024];
+    MIDI_encode_port_name(port._port_name->name, encoded, sizeof(encoded));
+    SETTINGS_write_string(talloc_format("midi_input_port_%d",i), encoded);
     SETTINGS_write_bool(talloc_format("midi_input_port_%d_is_keyboard",i), port._is_keyboard);
-    SETTINGS_write_bool(talloc_format("midi_input_port_%d_is_mcu",i), port._is_mcu);
   }
 }
 
@@ -877,11 +947,19 @@ void MIDIPORT_init(void){
 
   int num_inports = SETTINGS_read_int("midi_num_inports",0);
   for(int i = 0 ; i < num_inports ; i++){
-    const char *name = SETTINGS_read_string(talloc_format("midi_input_port_%d",i),NULL);
-    if(name!=NULL){
+    const char *encoded_name = SETTINGS_read_string(talloc_format("midi_input_port_%d",i),NULL);
+    if(encoded_name!=NULL){
+      char decoded_name[1024];
+      MIDI_decode_port_name(encoded_name, decoded_name, sizeof(decoded_name));
+
       bool is_keyboard = SETTINGS_read_bool(talloc_format("midi_input_port_%d_is_keyboard",i), true);
-      bool is_mcu = SETTINGS_read_bool(talloc_format("midi_input_port_%d_is_mcu",i), false);
-      const symbol_t *port_name = MIDI_OS_get_port_name(name);
+
+      // Whether a port is an MCU port is not stored: the MCU unit list in the
+      // preferences is the configuration, and MCU_apply_saved_units() below
+      // flags the ports that are in it.
+      bool is_mcu = false;
+
+      const symbol_t *port_name = MIDI_OS_get_port_name(decoded_name);
 
       if (find_editor_input_port_pos(port_name->name) >= 0){
         R_ASSERT_NON_RELEASE(false);
@@ -892,6 +970,16 @@ void MIDIPORT_init(void){
 
       g_editor_inports.push_back(port);
     }
+  }
+
+  // Remove settings from older versions. Whether a port is an MCU port is now
+  // derived from the MCU unit list, not stored per MIDI port.
+  for(int i = 0 ; i < num_inports ; i++){
+    char key[64];
+    snprintf(key, sizeof(key), "midi_input_port_%d_is_mcu", i);
+
+    if (SETTINGS_has_key(key))
+      SETTINGS_remove(key);
   }
 
   // Open the ports that are currently available. Ports that are not available
@@ -908,6 +996,9 @@ void MIDIPORT_init(void){
   // Close the small window between opening the saved ports above and starting
   // the device monitor.
   MIDI_check_editor_input_ports_availability();
+
+  // The MCU preferences are authoritative for which ports are MCU ports.
+  MCU_apply_saved_units();
 }
 
 void MIDIPORT_shut_down(void){

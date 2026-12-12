@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <string.h>
 #include <algorithm>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <boost/lockfree/queue.hpp>
@@ -78,6 +79,14 @@ static bool is_xtouch_port_name(const symbol_t *port_name)
 namespace
 {
 
+enum McuMode
+{
+	MCU_MODE_NONE = 0,
+	MCU_MODE_SEQUENCER,
+	MCU_MODE_EDITOR,
+	MCU_MODE_MIXER
+};
+
 struct McuMessage
 {
 	const char *port_name;
@@ -108,14 +117,17 @@ struct McuPort
 	// and shows the selected item instead of a bank position.
 	bool single_fader = false;
 
+	// MCU_ENABLE_* bits: the focus modes this unit is used for.
+	int modes = MCU_ENABLE_ALL;
+
+	// The mode selected with the display-side focus button when this unit is
+	// configured for only one mode. MCU_MODE_NONE means that the normal focus
+	// mode is used.
+	int manual_mode = MCU_MODE_NONE;
+
 	// The unit configured as "Main unit". It has the master fader; extenders do
 	// not, even when they are physically to its left.
 	bool is_main_unit = false;
-
-	// 0 for the main unit, 1.. for extenders. Several MCU ports form one
-	// surface: unit 0 has the master fader and the transport section, and unit
-	// N shows the tracks after the previous units' tracks.
-	int unit_index = 0;
 
 	radium::MidiOutputPort *output_port = NULL;
 
@@ -301,15 +313,13 @@ static bool g_sequencer_has_focus = false;
 static bool g_editor_has_focus = false;
 static bool g_mixer_has_focus = false;
 
-enum McuMode
-{
-	MCU_MODE_NONE = 0,
-	MCU_MODE_SEQUENCER,
-	MCU_MODE_EDITOR,
-	MCU_MODE_MIXER
-};
-
 static int g_fallback_mode = MCU_MODE_NONE;
+
+// The mode selected with the display-side focus button for a unit that is
+// enabled for only one mode. It overrides the normal keyboard-focus mode until
+// the button selects the unit's configured mode again, or keyboard focus moves
+// to a mode that is enabled somewhere. MCU_MODE_NONE when no override is active.
+static int g_focus_button_mode = MCU_MODE_NONE;
 
 static bool mode_is_enabled(int mode)
 {
@@ -340,17 +350,42 @@ static int get_focus_mode(void)
 	return MCU_MODE_NONE;
 }
 
+// The mode to show when no mode has been used yet, or when the last one is no
+// longer enabled for any unit. The editor is Radium's main window, so prefer it.
+// A board that is enabled for at least one mode is never idle.
+static int get_default_mode(void)
+{
+	if (MCU_editor_enabled())
+		return MCU_MODE_EDITOR;
+
+	if (MCU_mixer_enabled())
+		return MCU_MODE_MIXER;
+
+	if (MCU_sequencer_enabled())
+		return MCU_MODE_SEQUENCER;
+
+	return MCU_MODE_NONE;
+}
+
 static int get_active_mode(void)
 {
+	if (g_focus_button_mode != MCU_MODE_NONE)
+		return g_focus_button_mode;
+
 	const int focus_mode = get_focus_mode();
 
 	if (focus_mode != MCU_MODE_NONE)
 		return focus_mode;
 
+	// The focused window is not enabled for any unit, for instance the
+	// sequencer when the board is only used for the editor and the mixer. Keep
+	// showing the mode we had instead of switching to another mode, so that the
+	// board does not change mode just because the mouse moves into a window the
+	// board is not configured for.
 	if (g_fallback_mode != MCU_MODE_NONE && mode_is_enabled(g_fallback_mode))
 		return g_fallback_mode;
 
-	return MCU_MODE_NONE;
+	return get_default_mode();
 }
 
 // Each focus mode has its own bank position, shared by all MCU units.
@@ -360,17 +395,65 @@ static int g_mixer_bank_offset = 0;
 
 static int get_selected_item(void);
 
-static int get_num_units(void)
+// Whether this unit is configured for a focus mode.
+static bool port_mode_configured(const McuPort *port, int mode)
 {
-	int num = 1;
+	switch(mode)
+	{
+	case MCU_MODE_SEQUENCER:
+		return (port->modes & MCU_ENABLE_SEQUENCER) != 0;
+	case MCU_MODE_EDITOR:
+		return (port->modes & MCU_ENABLE_EDITOR) != 0;
+	case MCU_MODE_MIXER:
+		return (port->modes & MCU_ENABLE_MIXER) != 0;
+	default:
+		return false;
+	}
+}
+
+// Whether this unit takes part in a focus mode. A mode selected with the focus
+// button overrides the configured modes, so that a unit that is configured for
+// only one mode can still be used with all three modes.
+static bool port_mode_enabled(const McuPort *port, int mode)
+{
+	if (port->manual_mode != MCU_MODE_NONE)
+		return port->manual_mode == mode;
+
+	return port_mode_configured(port, mode);
+}
+
+// Number of strip units that take part in 'mode'. Each mode gets a compact
+// surface: units that are not enabled for the mode do not take up space.
+static int get_num_units_in_mode(int mode)
+{
+	int num = 0;
 
 	for(McuPort *port : g_ports)
 	{
-		if (!port->single_fader)
-			num = R_MAX(num, port->unit_index + 1);
+		if (!port->single_fader && port_mode_enabled(port, mode))
+			num++;
 	}
 
-	return num;
+	return R_MAX(1, num);
+}
+
+// The strip block this unit has in 'mode'. Units that are not enabled for the
+// mode are skipped, so the first enabled unit always starts at the bank
+// position.
+static int get_unit_block_in_mode(const McuPort *port, int mode)
+{
+	int block = 0;
+
+	for(McuPort *p : g_ports)
+	{
+		if (p == port)
+			break;
+
+		if (!p->single_fader && port_mode_enabled(p, mode))
+			block++;
+	}
+
+	return block;
 }
 
 // Number of faders on this unit. A single-fader unit (X-Touch One) has one.
@@ -425,7 +508,7 @@ static int get_bank_offset(const McuPort *port)
 		return get_shared_bank_offset();
 	}
 
-	return get_shared_bank_offset() + port->unit_index * 8;
+	return get_shared_bank_offset() + get_unit_block_in_mode(port, get_active_mode()) * 8;
 }
 
 static bool sequencer_mode_is_enabled(void)
@@ -441,6 +524,21 @@ static bool editor_mode_active(void)
 static bool mixer_mode_active(void)
 {
 	return get_active_mode() == MCU_MODE_MIXER;
+}
+
+static bool port_sequencer_mode_active(const McuPort *port)
+{
+	return sequencer_mode_is_enabled() && port_mode_enabled(port, MCU_MODE_SEQUENCER);
+}
+
+static bool port_editor_mode_active(const McuPort *port)
+{
+	return editor_mode_active() && port_mode_enabled(port, MCU_MODE_EDITOR);
+}
+
+static bool port_mixer_mode_active(const McuPort *port)
+{
+	return mixer_mode_active() && port_mode_enabled(port, MCU_MODE_MIXER);
 }
 
 static bool focus_switch_available(void)
@@ -499,33 +597,78 @@ static void show_banner_message_on_all_ports(const char *text, int msecs)
 		show_display_lines(port, line1, line2, msecs);
 }
 
-static int get_next_focus_mode(int current_mode)
+// Number of focus modes this unit is configured for.
+static int get_num_port_modes(const McuPort *port)
 {
+	int num = 0;
+
+	if (port_mode_configured(port, MCU_MODE_EDITOR))
+		num++;
+
+	if (port_mode_configured(port, MCU_MODE_MIXER))
+		num++;
+
+	if (port_mode_configured(port, MCU_MODE_SEQUENCER))
+		num++;
+
+	return num;
+}
+
+// The mode a unit that is configured for exactly one mode is configured for.
+static int get_single_port_mode(const McuPort *port)
+{
+	if (port_mode_configured(port, MCU_MODE_EDITOR))
+		return MCU_MODE_EDITOR;
+
+	if (port_mode_configured(port, MCU_MODE_MIXER))
+		return MCU_MODE_MIXER;
+
+	if (port_mode_configured(port, MCU_MODE_SEQUENCER))
+		return MCU_MODE_SEQUENCER;
+
+	return MCU_MODE_NONE;
+}
+
+// Set (or clear, with port==NULL) the mode selected with the focus button.
+static void set_focus_button_mode(McuPort *port, int mode)
+{
+	g_focus_button_mode = mode;
+
+	for(McuPort *p : g_ports)
+		p->manual_mode = p == port ? mode : MCU_MODE_NONE;
+}
+
+static int get_next_focus_mode(const McuPort *port, int current_mode)
+{
+	// A unit that is configured for only one mode has nothing to switch between.
+	// Let its focus button cycle between all three modes anyway.
+	const bool all_modes = get_num_port_modes(port) == 1;
+
 	switch(current_mode)
 	{
 	case MCU_MODE_EDITOR:
-		if (MCU_mixer_enabled())
+		if (all_modes || MCU_mixer_enabled())
 			return MCU_MODE_MIXER;
 		if (MCU_sequencer_enabled())
 			return MCU_MODE_SEQUENCER;
 		return MCU_MODE_EDITOR;
 
 	case MCU_MODE_MIXER:
-		if (MCU_sequencer_enabled())
+		if (all_modes || MCU_sequencer_enabled())
 			return MCU_MODE_SEQUENCER;
 		if (MCU_editor_enabled())
 			return MCU_MODE_EDITOR;
 		return MCU_MODE_MIXER;
 
 	case MCU_MODE_SEQUENCER:
-		if (MCU_editor_enabled())
+		if (all_modes || MCU_editor_enabled())
 			return MCU_MODE_EDITOR;
 		if (MCU_mixer_enabled())
 			return MCU_MODE_MIXER;
 		return MCU_MODE_SEQUENCER;
 
 	default:
-		if (MCU_editor_enabled())
+		if (all_modes || MCU_editor_enabled())
 			return MCU_MODE_EDITOR;
 		if (MCU_mixer_enabled())
 			return MCU_MODE_MIXER;
@@ -535,9 +678,10 @@ static int get_next_focus_mode(int current_mode)
 	}
 }
 
-static void switch_focus(void)
+static void switch_focus(McuPort *port)
 {
-	const int next_mode = get_next_focus_mode(get_active_mode());
+	const bool all_modes = get_num_port_modes(port) == 1;
+	const int next_mode = get_next_focus_mode(port, get_active_mode());
 
 	switch(next_mode)
 	{
@@ -554,45 +698,15 @@ static void switch_focus(void)
 		break;
 	}
 
+	// A unit configured for one mode uses the focus button to override its
+	// configured mode. Selecting the configured mode again returns to normal
+	// keyboard-focus following.
+	if (all_modes && next_mode != get_single_port_mode(port))
+		set_focus_button_mode(port, next_mode);
+	else
+		set_focus_button_mode(NULL, MCU_MODE_NONE);
+
 	show_banner_message_on_all_ports(get_mode_display_name(next_mode), MCU_MESSAGE_DURATION_MS);
-}
-
-static bool any_port_shows_mode(int mode)
-{
-	for(McuPort *port : g_ports)
-	{
-		switch(mode)
-		{
-		case MCU_MODE_SEQUENCER:
-			if (port->was_sequencer_selected)
-				return true;
-			break;
-		case MCU_MODE_EDITOR:
-			if (port->was_editor_selected)
-				return true;
-			break;
-		case MCU_MODE_MIXER:
-			if (port->was_mixer_selected)
-				return true;
-			break;
-		}
-	}
-
-	return false;
-}
-
-static int get_fallback_mode(int disabled_mode)
-{
-	if (disabled_mode != MCU_MODE_MIXER && MCU_mixer_enabled())
-		return MCU_MODE_MIXER;
-
-	if (disabled_mode != MCU_MODE_SEQUENCER && MCU_sequencer_enabled())
-		return MCU_MODE_SEQUENCER;
-
-	if (disabled_mode != MCU_MODE_EDITOR && MCU_editor_enabled())
-		return MCU_MODE_EDITOR;
-
-	return MCU_MODE_NONE;
 }
 
 
@@ -899,8 +1013,9 @@ static void change_bank(McuPort *port, int delta, bool whole_bank, bool editor_m
 		return;
 	}
 
-	// A whole bank is the number of strips shown by all units.
-	const int bank_step = 8 * get_num_units();
+	// A whole bank is the number of strips shown by the units that take part in
+	// the current mode.
+	const int bank_step = 8 * get_num_units_in_mode(get_active_mode());
 	int bank_offset = get_shared_bank_offset();
 
 	if (whole_bank)
@@ -1448,7 +1563,7 @@ static void update_all_timecode_displays(void)
 static void sync_bank_leds(McuPort *port, bool editor_mode, bool mixer_mode)
 {
 	const int num_seqtracks = get_num_bank_items(editor_mode, mixer_mode);
-	const int bank_step = 8 * get_num_units();
+	const int bank_step = 8 * get_num_units_in_mode(get_active_mode());
 	const int max_channel_offset = R_MAX(0, num_seqtracks - 1);
 	const int max_bank_offset = num_seqtracks > 0 ? ((num_seqtracks - 1) / bank_step) * bank_step : 0;
 
@@ -1653,6 +1768,22 @@ void MCU_set_editor_touch_selects_track(bool doit)
 	SETTINGS_write_bool("mcu_editor_touch_selects_track", doit);
 }
 
+static int g_immediate_fader_feedback = -1;
+
+bool MCU_immediate_fader_feedback(void)
+{
+	if (g_immediate_fader_feedback < 0)
+		g_immediate_fader_feedback = SETTINGS_read_bool("mcu_immediate_fader_feedback", false) ? 1 : 0;
+
+	return g_immediate_fader_feedback != 0;
+}
+
+void MCU_set_immediate_fader_feedback(bool doit)
+{
+	g_immediate_fader_feedback = doit ? 1 : 0;
+	SETTINGS_write_bool("mcu_immediate_fader_feedback", doit);
+}
+
 bool MCU_reset_on_exit(void)
 {
 	if (g_reset_on_exit < 0)
@@ -1706,98 +1837,25 @@ void MCU_set_backlight(bool on)
 		send_backlight(port, on);
 }
 
-static int g_editor_enabled = -1;
-static int g_mixer_enabled = -1;
-static int g_sequencer_enabled = -1;
+// Whether any unit is enabled for a mode. The actual enabling is per unit
+// (see McuPort::modes and port_mode_enabled()).
+static int g_editor_enabled = 1;
+static int g_mixer_enabled = 1;
+static int g_sequencer_enabled = 1;
 
 bool MCU_editor_enabled(void)
 {
-	if (g_editor_enabled < 0)
-		g_editor_enabled = SETTINGS_read_bool("mcu_enabled_for_editor", true) ? 1 : 0;
-
 	return g_editor_enabled != 0;
-}
-
-void MCU_set_editor_enabled(bool enabled)
-{
-	const bool was_active = get_active_mode() == MCU_MODE_EDITOR || any_port_shows_mode(MCU_MODE_EDITOR);
-
-	g_editor_enabled = enabled ? 1 : 0;
-	SETTINGS_write_bool("mcu_enabled_for_editor", enabled);
-
-	if (enabled)
-	{
-		const int focus_mode = get_focus_mode();
-
-		if (focus_mode == MCU_MODE_EDITOR)
-			g_fallback_mode = MCU_MODE_NONE;
-		else if (focus_mode == MCU_MODE_NONE)
-			g_fallback_mode = MCU_MODE_EDITOR;
-	}
-	else if (was_active)
-	{
-		g_fallback_mode = get_fallback_mode(MCU_MODE_EDITOR);
-	}
 }
 
 bool MCU_mixer_enabled(void)
 {
-	if (g_mixer_enabled < 0)
-		g_mixer_enabled = SETTINGS_read_bool("mcu_enabled_for_mixer", true) ? 1 : 0;
-
 	return g_mixer_enabled != 0;
-}
-
-void MCU_set_mixer_enabled(bool enabled)
-{
-	const bool was_active = get_active_mode() == MCU_MODE_MIXER || any_port_shows_mode(MCU_MODE_MIXER);
-
-	g_mixer_enabled = enabled ? 1 : 0;
-	SETTINGS_write_bool("mcu_enabled_for_mixer", enabled);
-
-	if (enabled)
-	{
-		const int focus_mode = get_focus_mode();
-
-		if (focus_mode == MCU_MODE_MIXER)
-			g_fallback_mode = MCU_MODE_NONE;
-		else if (focus_mode == MCU_MODE_NONE)
-			g_fallback_mode = MCU_MODE_MIXER;
-	}
-	else if (was_active)
-	{
-		g_fallback_mode = get_fallback_mode(MCU_MODE_MIXER);
-	}
 }
 
 bool MCU_sequencer_enabled(void)
 {
-	if (g_sequencer_enabled < 0)
-		g_sequencer_enabled = SETTINGS_read_bool("mcu_enabled_for_sequencer", true) ? 1 : 0;
-
 	return g_sequencer_enabled != 0;
-}
-
-void MCU_set_sequencer_enabled(bool enabled)
-{
-	const bool was_active = get_active_mode() == MCU_MODE_SEQUENCER || any_port_shows_mode(MCU_MODE_SEQUENCER);
-
-	g_sequencer_enabled = enabled ? 1 : 0;
-	SETTINGS_write_bool("mcu_enabled_for_sequencer", enabled);
-
-	if (enabled)
-	{
-		const int focus_mode = get_focus_mode();
-
-		if (focus_mode == MCU_MODE_SEQUENCER)
-			g_fallback_mode = MCU_MODE_NONE;
-		else if (focus_mode == MCU_MODE_NONE)
-			g_fallback_mode = MCU_MODE_SEQUENCER;
-	}
-	else if (was_active)
-	{
-		g_fallback_mode = get_fallback_mode(MCU_MODE_SEQUENCER);
-	}
 }
 
 static int64_t find_grid_start_at_or_before(int64_t pos, GridType grid_type)
@@ -1881,10 +1939,10 @@ static void process_vpot_message(McuPort *port, int controller, int value)
 		return;
 	}
 
-	const bool editor_mode = editor_mode_active();
-	const bool mixer_mode = mixer_mode_active();
+	const bool editor_mode = port_editor_mode_active(port);
+	const bool mixer_mode = port_mixer_mode_active(port);
 
-	if (!sequencer_mode_is_enabled() && !editor_mode && !mixer_mode)
+	if (!port_sequencer_mode_active(port) && !editor_mode && !mixer_mode)
 		return;
 
 	if (controller < 0x10 || controller >= 0x18)
@@ -2777,15 +2835,15 @@ static void process_fader_message(McuPort *port, int byte1, int byte2, int byte3
 	if (fader < 8)
 		port->fader_touch_select[fader] = false;
 
-	// Only the main unit has a master fader.
-	if (fader == 8 && (port->single_fader || port->unit_index > 0))
+	// Only a main unit has a master fader.
+	if (fader == 8 && !port->is_main_unit)
 		return;
 
-	const bool editor_mode = editor_mode_active();
-	const bool mixer_mode = mixer_mode_active();
+	const bool editor_mode = port_editor_mode_active(port);
+	const bool mixer_mode = port_mixer_mode_active(port);
 
 	// The master fader is global. Channel faders require editor, mixer, or sequencer focus.
-	if (!sequencer_mode_is_enabled() && !editor_mode && !mixer_mode && fader != 8)
+	if (!port_sequencer_mode_active(port) && !editor_mode && !mixer_mode && fader != 8)
 		return;
 
 	const int value = (byte2 & 0x7f) | ((byte3 & 0x7f) << 7);
@@ -2810,25 +2868,46 @@ static void process_fader_message(McuPort *port, int byte1, int byte2, int byte3
 	// Make the seqtrack header volume slider reflect the new value immediately.
 	SEQUENCER_update(SEQUPDATE_HEADERS);
 
-	// Avoid sending the same value back to the motor while the user is moving
-	// the fader. The new position is sent after the gesture instead; see
-	// process_port().
-	float actual_value = get_fader_value(target);
-	if (actual_value >= 0.0f)
-		port->last_sent[fader] = fader_to_int(actual_value);
-
 	port->last_target_seqtrack[fader] = get_target_id(target);
-	port->fader_needs_feedback[fader] = true;
+
+	const float actual_value = get_fader_value(target);
+
+	if (actual_value < 0.0f)
+	{
+		port->fader_needs_feedback[fader] = true;
+		return;
+	}
+
+	const int actual_int = fader_to_int(actual_value);
+
+	if (MCU_immediate_fader_feedback())
+	{
+		// The Mackie protocol requires the host to send the position back,
+		// otherwise the fader's servo returns to its previous position after a
+		// short timeout.
+		send_fader(port, fader, actual_int);
+		port->fader_needs_feedback[fader] = false;
+	}
+	else
+	{
+		// Avoid sending the same value back to the motor while the user is
+		// moving the fader. The new position is sent after the gesture
+		// instead; see update_fader_motor().
+		port->last_sent[fader] = actual_int;
+		port->fader_needs_feedback[fader] = true;
+	}
 }
 
 static void process_button_message(McuPort *port, int byte1, int note, int velocity)
 {
+	const int status = byte1 & 0xf0;
+
 	// MCU buttons send note-on with velocity 127 on press and either note-off
 	// or note-on with velocity 0 on release.
-	if ((byte1 & 0xf0) != 0x90)
+	if (status != 0x90 && status != 0x80)
 		return;
 
-	if (velocity == 0)
+	if (status == 0x80 || velocity == 0)
 	{
 		// A fader was touched but not moved. Selecting its editor track is
 		// done here, on release, so that dragging a fader does not change the
@@ -2845,7 +2924,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 
 				// Single-fader units already follow the selection, so tapping their
 				// fader must not change it.
-				if (!port->single_fader && editor_mode_active() && target.editor_mode && MCU_editor_touch_selects_track())
+				if (!port->single_fader && port_editor_mode_active(port) && target.editor_mode && MCU_editor_touch_selects_track())
 					selectTrack(target.tracknum, -1);
 			}
 
@@ -2887,7 +2966,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		{
 			port->focus_button_pressed = true;
 			send_button_led(port, 0x34, false, &port->last_sent_focus_button);
-			switch_focus();
+			switch_focus(port);
 		}
 
 		return;
@@ -2903,9 +2982,9 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		}
 	}
 
-	const bool editor_mode = editor_mode_active();
-	const bool mixer_mode = mixer_mode_active();
-	const bool sequencer_mode = sequencer_mode_is_enabled();
+	const bool editor_mode = port_editor_mode_active(port);
+	const bool mixer_mode = port_mixer_mode_active(port);
+	const bool sequencer_mode = port_sequencer_mode_active(port);
 	const bool any_mode = editor_mode || mixer_mode || sequencer_mode;
 
 	// Fader bank/channel controls.
@@ -3105,7 +3184,7 @@ static void process_button_message(McuPort *port, int byte1, int note, int veloc
 		return;
 	}
 
-	if (!sequencer_mode_is_enabled())
+	if (!port_sequencer_mode_active(port))
 		return;
 
 	int fader;
@@ -3156,7 +3235,7 @@ static void drain_messages(void)
 		// Faders are pitch bend messages on MIDI channels 0-7.
 		if (message.byte1 >= 0xe0 && message.byte1 <= 0xe8)
 			process_fader_message(port, message.byte1, message.byte2, message.byte3);
-		else if ((message.byte1 & 0xf0) == 0x90)
+		else if ((message.byte1 & 0xf0) == 0x90 || (message.byte1 & 0xf0) == 0x80)
 			process_button_message(port, message.byte1, message.byte2, message.byte3);
 		else if ((message.byte1 & 0xf0) == 0xb0)
 			process_vpot_message(port, message.byte2, message.byte3);
@@ -3179,9 +3258,10 @@ static void maybe_update_track_panels(McuPort *port, int64_t now, bool editor_mo
 	port->panels_need_full_update = false;
 }
 
-static void process_port(McuPort *port, bool sequencer_has_focus)
+static void process_port(McuPort *port)
 {
 	const int64_t now = (int64_t)TIME_get_ms();
+	const bool sequencer_has_focus = port_sequencer_mode_active(port);
 
 	if (port->output_port == NULL && now - port->last_output_attempt > 5000)
 		port->output_port = open_output_port(port);
@@ -3205,7 +3285,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 	// Global controls, such as the transport buttons, should light up as soon
 	// as the MCU device is detected, independently of sequencer keyboard focus.
 	sync_transport_leds(port);
-	sync_bank_leds(port, editor_mode_active(), mixer_mode_active());
+	sync_bank_leds(port, port_editor_mode_active(port), port_mixer_mode_active(port));
 	sync_keybinding_leds(port, now);
 	sync_focus_button_led(port);
 	update_timecode_display(port);
@@ -3220,8 +3300,8 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 
 	if (!sequencer_has_focus)
 	{
-		const bool editor_has_focus = editor_mode_active();
-		const bool mixer_has_focus = mixer_mode_active();
+		const bool editor_has_focus = port_editor_mode_active(port);
+		const bool mixer_has_focus = port_mixer_mode_active(port);
 
 		if (port->was_sequencer_selected)
 		{
@@ -3398,6 +3478,7 @@ static void process_port(McuPort *port, bool sequencer_has_focus)
 	maybe_update_track_panels(port, now, false, false);
 
 	sync_transport_leds(port);
+
 }
 
 
@@ -3415,66 +3496,361 @@ void MCU_InputMessageHasBeenReceived(const char *port_name, int byte1, int byte2
 		RT_message("MCU MIDI message queue full.");
 }
 
-// The unit index of a port is its type slot, stored in the settings
-// (mcu_num_units / mcu_unit_<n>): 0 is the main unit, 1.. are extenders. There
-// may be gaps (e.g. only "Extender 2" is assigned). This is kept in the
-// settings so that it survives restarts and reconnects, and so that it does
-// not depend on the order of the MIDI ports.
+// The MCU units are stored as one settings value: a list of
+// <port name>|<type>|<modes> entries separated by ';'. The type is "main",
+// "extender<N>" (1, 2, 3, ...), or "single", so the settings file mirrors the
+// unit types in the preferences. Port names can contain any character,
+// including the separators and '#', which the settings file would otherwise
+// treat as the start of a comment, so the name is percent-encoded.
+//
+// Older versions stored one key per unit type (mcu_main_unit,
+// mcu_extender1_unit, ..., and before that mcu_unit_<n>). Those keys are read
+// as a fallback and removed once the list has been written.
 
-// Position of 'name' in the saved unit order, or a large number if it is not
-// in the saved order (it is then placed after the known units). 'name' is one
-// of the unit type slots: index 0 is the main unit, 1.. are extenders.
-static int get_saved_unit_pos(const char *name)
+struct McuUnitSettings
 {
-	const int num = SETTINGS_read_int("mcu_num_units", 0);
-	char key[64];
+	char port_name[256];
+	int type;   // MCU_UNIT_*
+	int number; // 1.. for extenders (i.e. "extender1"), 0 for the others
+	int modes;  // MCU_ENABLE_*
+};
 
-	for(int i=0 ; i<num ; i++)
+// The physical order: extenders by number, then the main unit, then
+// single-fader units (which are not part of the strip chain).
+static int get_unit_rank(int type, int number)
+{
+	switch(type)
 	{
-		snprintf(key, sizeof(key), "mcu_unit_%d", i);
+	case MCU_UNIT_EXTENDER:
+		return number > 0 ? number : 1;
+	case MCU_UNIT_MAIN:
+		return 1000;
+	case MCU_UNIT_SINGLE:
+		return 2000;
+	}
 
-		const char *saved = SETTINGS_read_string(key, NULL);
+	return 3000;
+}
 
-		if (saved != NULL && !strcmp(saved, name))
+static void sort_units(McuUnitSettings *units, int num_units)
+{
+	std::stable_sort(units, units + num_units, [](const McuUnitSettings &a, const McuUnitSettings &b){
+		return get_unit_rank(a.type, a.number) < get_unit_rank(b.type, b.number);
+	});
+}
+
+static void get_unit_type_name(const McuUnitSettings *unit, char *name, int name_size)
+{
+	switch(unit->type)
+	{
+	case MCU_UNIT_MAIN:
+		snprintf(name, name_size, "main");
+		return;
+	case MCU_UNIT_EXTENDER:
+		snprintf(name, name_size, "extender%d", unit->number > 0 ? unit->number : 1);
+		return;
+	case MCU_UNIT_SINGLE:
+		snprintf(name, name_size, "single");
+		return;
+	}
+
+	R_ASSERT(false);
+	snprintf(name, name_size, "main");
+}
+
+// "main" (or "master"), "extender" or "extender<N>", and "single" (or
+// "single_fader"). "extender" without a number is the same as "extender1".
+static bool parse_unit_type(const char *name, int *type, int *number)
+{
+	if (!strcmp(name, "main") || !strcmp(name, "master"))
+	{
+		*type = MCU_UNIT_MAIN;
+		*number = 0;
+		return true;
+	}
+
+	if (!strcmp(name, "single") || !strcmp(name, "single_fader"))
+	{
+		*type = MCU_UNIT_SINGLE;
+		*number = 0;
+		return true;
+	}
+
+	if (!strncmp(name, "extender", 8))
+	{
+		const char *digits = name + 8;
+
+		*type = MCU_UNIT_EXTENDER;
+		*number = *digits == '\0' ? 1 : atoi(digits);
+
+		if (*number < 1)
+			*number = 1;
+
+		if (*number > MCU_MAX_UNITS)
+			*number = MCU_MAX_UNITS;
+
+		return true;
+	}
+
+	return false;
+}
+
+static int find_unit(const McuUnitSettings *units, int num_units, const char *port_name)
+{
+	for(int i=0 ; i<num_units ; i++)
+	{
+		if (!strcmp(units[i].port_name, port_name))
 			return i;
 	}
 
-	return 1000000;
+	return -1;
 }
 
-// Ports that are MCU units but not in the saved order yet (for instance after
-// upgrading from the old single-port setting) are appended, so that every MCU
-// port has a type in the preferences.
+// Adds a unit read from the old one-key-per-type settings, unless it is already
+// in the list.
+static void add_legacy_unit(McuUnitSettings *units, int *num_units, int max_units,
+                            const char *name_key, const char *modes_key, int type, int number)
+{
+	const char *name = SETTINGS_read_string(name_key, NULL);
+
+	if (name == NULL || name[0] == '\0')
+		return;
+
+	if (*num_units >= max_units || find_unit(units, *num_units, name) >= 0)
+		return;
+
+	snprintf(units[*num_units].port_name, sizeof(units[*num_units].port_name), "%s", name);
+	units[*num_units].type = type;
+	units[*num_units].number = number;
+	units[*num_units].modes = SETTINGS_read_int(modes_key, MCU_ENABLE_ALL);
+
+	*num_units += 1;
+}
+
+static int parse_unit_settings(const char *value, McuUnitSettings *units, int max_units)
+{
+	int num_units = 0;
+	const char *pos = value;
+
+	while(*pos != '\0' && num_units < max_units)
+	{
+		const char *end = strchr(pos, ';');
+
+		if (end == NULL)
+			end = pos + strlen(pos);
+
+		const char *name_end = strchr(pos, '|');
+		const char *type_end = name_end == NULL ? NULL : strchr(name_end+1, '|');
+
+		if (name_end != NULL && type_end != NULL && type_end < end)
+		{
+			char encoded[512];
+			char type_name[32];
+			int type;
+			int number;
+
+			const int name_len = R_MIN((int)sizeof(encoded)-1, (int)(name_end - pos));
+			const int type_len = R_MIN((int)sizeof(type_name)-1, (int)(type_end - name_end - 1));
+
+			memcpy(encoded, pos, name_len);
+			encoded[name_len] = '\0';
+
+			memcpy(type_name, name_end+1, type_len);
+			type_name[type_len] = '\0';
+
+			MIDI_decode_port_name(encoded, units[num_units].port_name, sizeof(units[num_units].port_name));
+
+			if (parse_unit_type(type_name, &type, &number) && units[num_units].port_name[0] != '\0')
+			{
+				units[num_units].type = type;
+				units[num_units].number = number;
+				units[num_units].modes = atoi(type_end+1) & MCU_ENABLE_ALL;
+				num_units++;
+			}
+		}
+
+		pos = (*end == ';') ? end + 1 : end;
+	}
+
+	return num_units;
+}
+
+// The units, sorted by their type (extenders first, in number order).
+static int read_unit_settings(McuUnitSettings *units, int max_units)
+{
+	if (max_units <= 0)
+		return 0;
+
+	const char *value = SETTINGS_read_string("mcu_units", NULL);
+
+	if (value != NULL)
+	{
+		const int num_units = parse_unit_settings(value, units, max_units);
+
+		sort_units(units, num_units);
+
+		return num_units;
+	}
+
+	// Old layout: one key per type slot, where 0 is the main unit and 1.. are
+	// extenders.
+	int num_units = 0;
+
+	for(int i=1 ; i<MCU_MAX_UNITS ; i++)
+	{
+		char name_key[64];
+		char modes_key[64];
+
+		snprintf(name_key, sizeof(name_key), "mcu_extender%d_unit", i);
+		snprintf(modes_key, sizeof(modes_key), "mcu_extender%d_unit_modes", i);
+		add_legacy_unit(units, &num_units, max_units, name_key, modes_key, MCU_UNIT_EXTENDER, i);
+
+		snprintf(name_key, sizeof(name_key), "mcu_unit_%d", i);
+		snprintf(modes_key, sizeof(modes_key), "mcu_unit_%d_modes", i);
+		add_legacy_unit(units, &num_units, max_units, name_key, modes_key, MCU_UNIT_EXTENDER, i);
+	}
+
+	add_legacy_unit(units, &num_units, max_units, "mcu_main_unit", "mcu_main_unit_modes", MCU_UNIT_MAIN, 0);
+	add_legacy_unit(units, &num_units, max_units, "mcu_unit_0", "mcu_unit_0_modes", MCU_UNIT_MAIN, 0);
+
+	add_legacy_unit(units, &num_units, max_units, "mcu_single_fader_unit", "mcu_single_fader_unit_modes", MCU_UNIT_SINGLE, 0);
+	add_legacy_unit(units, &num_units, max_units, "mcu_single_fader", "mcu_single_fader_modes", MCU_UNIT_SINGLE, 0);
+
+	sort_units(units, num_units);
+
+	return num_units;
+}
+
+static void write_unit_settings(McuUnitSettings *units, int num_units)
+{
+	std::string value;
+
+	sort_units(units, num_units);
+
+	for(int i=0 ; i<num_units ; i++)
+	{
+		char encoded[1024];
+		char type_name[32];
+
+		MIDI_encode_port_name(units[i].port_name, encoded, sizeof(encoded));
+		get_unit_type_name(&units[i], type_name, sizeof(type_name));
+
+		if (i > 0)
+			value += ';';
+
+		value += encoded;
+		value += '|';
+		value += type_name;
+		value += '|';
+		value += std::to_string(units[i].modes);
+	}
+
+	SETTINGS_write_string("mcu_units", value.c_str());
+}
+
+// Removes the settings keys used by older versions.
+static void remove_legacy_unit_keys(void)
+{
+	char key[64];
+
+	SETTINGS_remove("mcu_num_units");
+
+	for(int i=0 ; i<MCU_MAX_UNITS ; i++)
+	{
+		snprintf(key, sizeof(key), "mcu_unit_%d", i);
+		SETTINGS_remove(key);
+
+		snprintf(key, sizeof(key), "mcu_unit_%d_modes", i);
+		SETTINGS_remove(key);
+	}
+
+	for(int i=1 ; i<MCU_MAX_UNITS ; i++)
+	{
+		snprintf(key, sizeof(key), "mcu_extender%d_unit", i);
+		SETTINGS_remove(key);
+
+		snprintf(key, sizeof(key), "mcu_extender%d_unit_modes", i);
+		SETTINGS_remove(key);
+	}
+
+	SETTINGS_remove("mcu_main_unit");
+	SETTINGS_remove("mcu_main_unit_modes");
+	SETTINGS_remove("mcu_single_fader_unit");
+	SETTINGS_remove("mcu_single_fader_unit_modes");
+	SETTINGS_remove("mcu_single_fader");
+	SETTINGS_remove("mcu_single_fader_modes");
+}
+
+// Ports that are MCU units but not in the list yet (for instance after
+// upgrading from the old single-port setting) are added, so that every MCU port
+// has a type in the preferences. A new port becomes the main unit when there is
+// none yet, and the next extender otherwise.
 static void ensure_saved_unit_order(void)
 {
-	int num = SETTINGS_read_int("mcu_num_units", 0);
-	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
+	McuUnitSettings units[MCU_MAX_UNITS];
+	int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+
+	const bool had_list = SETTINGS_read_string("mcu_units", NULL) != NULL;
 
 	for(McuPort *port : g_ports)
 	{
-		if (single_fader != NULL && !strcmp(single_fader, port->port_name->name))
-			continue; // a single-fader unit is not part of the strip chain
+		if (num_units >= MCU_MAX_UNITS)
+			break;
 
-		if (get_saved_unit_pos(port->port_name->name) >= 1000000)
+		if (find_unit(units, num_units, port->port_name->name) >= 0)
+			continue;
+
+		int highest_extender = 0;
+		bool has_main = false;
+
+		for(int i=0 ; i<num_units ; i++)
 		{
-			char key[64];
-			snprintf(key, sizeof(key), "mcu_unit_%d", num);
-			SETTINGS_write_string(key, port->port_name->name);
-			num++;
+			if (units[i].type == MCU_UNIT_EXTENDER)
+				highest_extender = R_MAX(highest_extender, units[i].number);
+			else if (units[i].type == MCU_UNIT_MAIN)
+				has_main = true;
 		}
+
+		snprintf(units[num_units].port_name, sizeof(units[num_units].port_name), "%s", port->port_name->name);
+		units[num_units].modes = MCU_ENABLE_ALL;
+
+		if (has_main)
+		{
+			units[num_units].type = MCU_UNIT_EXTENDER;
+			units[num_units].number = highest_extender + 1;
+		}
+		else
+		{
+			units[num_units].type = MCU_UNIT_MAIN;
+			units[num_units].number = 0;
+		}
+
+		num_units++;
 	}
 
-	SETTINGS_write_int("mcu_num_units", num);
+	write_unit_settings(units, num_units);
+
+	if (!had_list)
+		remove_legacy_unit_keys();
 }
 
 static void apply_saved_unit_order(void)
 {
 	ensure_saved_unit_order();
 
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+
+	// Put the ports in physical order (the unit order). Ports that are not
+	// units come last.
 	std::vector<std::pair<int, McuPort*> > items;
 
 	for(McuPort *port : g_ports)
-		items.push_back(std::make_pair(get_saved_unit_pos(port->port_name->name), port));
+	{
+		const int pos = find_unit(units, num_units, port->port_name->name);
+
+		items.push_back(std::make_pair(pos < 0 ? 1000000 : pos, port));
+	}
 
 	std::stable_sort(items.begin(), items.end(), [](const std::pair<int, McuPort*> &a, const std::pair<int, McuPort*> &b){
 		return a.first < b.first;
@@ -3483,41 +3859,38 @@ static void apply_saved_unit_order(void)
 	for(size_t i=0 ; i<items.size() ; i++)
 		g_ports[i] = items[i].second;
 
-	// Unit indices are strip blocks, in physical order from left to right: the
-	// extenders first (Extender 1 is leftmost), then the main unit. A
-	// single-fader unit is not part of the strip chain.
-	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
+	// Ports that do not have their own setting yet (e.g. after upgrading from
+	// the old global "Enable for" setting) use the old global flags.
+	int legacy_modes = 0;
+	if (SETTINGS_read_bool("mcu_enabled_for_editor", true))
+		legacy_modes |= MCU_ENABLE_EDITOR;
+	if (SETTINGS_read_bool("mcu_enabled_for_mixer", true))
+		legacy_modes |= MCU_ENABLE_MIXER;
+	if (SETTINGS_read_bool("mcu_enabled_for_sequencer", true))
+		legacy_modes |= MCU_ENABLE_SEQUENCER;
 
-	for(McuPort *port : g_ports)
-		port->single_fader = single_fader != NULL && !strcmp(single_fader, port->port_name->name);
+	g_focus_button_mode = MCU_MODE_NONE;
 
-	int num_extenders = 0;
 	for(McuPort *port : g_ports)
 	{
-		if (!port->single_fader && get_saved_unit_pos(port->port_name->name) >= 1)
-			num_extenders++;
+		const int pos = find_unit(units, num_units, port->port_name->name);
+
+		port->single_fader = pos >= 0 && units[pos].type == MCU_UNIT_SINGLE;
+		port->is_main_unit = pos >= 0 && units[pos].type == MCU_UNIT_MAIN;
+		port->modes = pos >= 0 ? units[pos].modes : legacy_modes;
+		port->manual_mode = MCU_MODE_NONE;
 	}
 
-	int next_extender_block = 0;
+	// The global "enabled" flags tell whether any unit is enabled for a mode.
+	int all_modes = 0;
 	for(McuPort *port : g_ports)
-	{
-		if (port->single_fader)
-		{
-			port->unit_index = 0;
-			continue;
-		}
+		all_modes |= port->modes;
 
-		const int pos = get_saved_unit_pos(port->port_name->name);
+	g_editor_enabled = (all_modes & MCU_ENABLE_EDITOR) ? 1 : 0;
+	g_mixer_enabled = (all_modes & MCU_ENABLE_MIXER) ? 1 : 0;
+	g_sequencer_enabled = (all_modes & MCU_ENABLE_SEQUENCER) ? 1 : 0;
 
-		port->is_main_unit = pos == 0;
-
-		if (pos >= 1)
-			port->unit_index = next_extender_block++;
-		else
-			port->unit_index = num_extenders;
-	}
-
-	// The strips a unit shows depend on its index, so all panels must be
+	// The strips a unit shows depend on its position, so all panels must be
 	// redrawn (and the faders resync, which happens by itself because their
 	// target changes).
 	for(McuPort *port : g_ports)
@@ -3527,37 +3900,137 @@ static void apply_saved_unit_order(void)
 	}
 }
 
-// The unit index for 'name': 0 for the main unit, 1.. for extenders, or -1
-// when the port is not used as a strip chain unit.
-int MCU_get_unit_index(const char *name)
+// Type of this port as an MCU unit (MCU_UNIT_*), or -1 when the port is not
+// configured as a unit.
+int MCU_get_unit_type(const char *name)
 {
-	const int pos = get_saved_unit_pos(name);
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+	const int pos = find_unit(units, num_units, name);
 
-	return pos >= 1000000 ? -1 : pos;
+	return pos < 0 ? -1 : units[pos].type;
+}
+
+// Extender number of this port (1 for "extender1"), or 0 when it is not an
+// extender.
+int MCU_get_unit_number(const char *name)
+{
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+	const int pos = find_unit(units, num_units, name);
+
+	if (pos < 0 || units[pos].type != MCU_UNIT_EXTENDER)
+		return 0;
+
+	return units[pos].number;
+}
+
+// Position of this port in the unit list (0 is the leftmost unit), or -1 when
+// the port is not configured as a unit.
+int MCU_get_unit_position(const char *name)
+{
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+
+	return find_unit(units, num_units, name);
 }
 
 bool MCU_is_single_fader_unit(const char *name)
 {
-	const char *single_fader = SETTINGS_read_string("mcu_single_fader", "");
-
-	return single_fader != NULL && !strcmp(single_fader, name);
+	return MCU_get_unit_type(name) == MCU_UNIT_SINGLE;
 }
 
-void MCU_set_unit_order(const char *const *names, int num_names, const char *single_fader_name)
+void MCU_set_units(const char *const *names, const int *types, const int *numbers,
+                   const int *modes, int num_units)
 {
-	char key[64];
+	McuUnitSettings units[MCU_MAX_UNITS];
+	int count = 0;
 
-	SETTINGS_write_int("mcu_num_units", num_names);
-
-	for(int i=0 ; i<num_names ; i++)
+	for(int i=0 ; i<num_units && count<MCU_MAX_UNITS ; i++)
 	{
-		snprintf(key, sizeof(key), "mcu_unit_%d", i);
-		SETTINGS_write_string(key, names[i] == NULL ? "" : names[i]);
+		if (names[i] == NULL || names[i][0] == '\0')
+			continue;
+
+		if (types[i] < 0 || types[i] > MCU_UNIT_SINGLE)
+			continue;
+
+		if (find_unit(units, count, names[i]) >= 0)
+			continue; // the same port can not be two units
+
+		snprintf(units[count].port_name, sizeof(units[count].port_name), "%s", names[i]);
+		units[count].type = types[i];
+		units[count].number = types[i] == MCU_UNIT_EXTENDER ? R_MAX(1, numbers[i]) : 0;
+		units[count].modes = modes[i] & MCU_ENABLE_ALL;
+		count++;
 	}
 
-	SETTINGS_write_string("mcu_single_fader", single_fader_name == NULL ? "" : single_fader_name);
+	write_unit_settings(units, count);
 
 	apply_saved_unit_order();
+}
+
+// MCU_ENABLE_* mask for this port, read from the settings.
+int MCU_get_unit_modes(const char *name)
+{
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+	const int pos = find_unit(units, num_units, name);
+
+	return pos < 0 ? MCU_ENABLE_ALL : units[pos].modes;
+}
+
+// The unit configuration in the preferences is the authoritative MCU port
+// configuration. The "_is_mcu" flag of a MIDI input port is only a cache of it,
+// so make sure the ports that are configured as units are flagged (and opened)
+// as MCU ports. Without this, the two can get out of sync (for instance when
+// two Radium builds share the same config file), and Radium then listens to the
+// MCU device as an ordinary MIDI input port and ignores all MCU messages.
+static bool is_input_port_available(const char *name)
+{
+	int num_ports;
+	const char **port_names = MIDI_OS_getInputPortNames(&num_ports);
+
+	for(int i=0 ; i<num_ports ; i++)
+	{
+		if (!strcmp(port_names[i], name))
+			return true;
+	}
+
+	return false;
+}
+
+// Makes sure a port that is configured as an MCU unit is a MIDI input port and
+// is flagged and opened as an MCU port. The unit list is the authoritative
+// configuration; the port's "_is_mcu" flag is not stored, so it is set here.
+static void apply_saved_unit_port(const char *name)
+{
+	if (name == NULL || name[0] == '\0')
+		return;
+
+	if (!MIDI_has_editor_input_port(name))
+	{
+		// Don't create a port for a device that is not available.
+		if (!is_input_port_available(name))
+			return;
+
+		MIDI_add_editor_input_port_with_flags(name, false, true);
+		return;
+	}
+
+	if (!MIDI_editor_input_port_is_mcu(name))
+		MIDI_set_editor_input_port_is_mcu(name, true);
+
+	if (!MIDI_editor_input_port_is_open(name))
+		MIDI_editor_input_port_try_open(name);
+}
+
+void MCU_apply_saved_units(void)
+{
+	McuUnitSettings units[MCU_MAX_UNITS];
+	const int num_units = read_unit_settings(units, MCU_MAX_UNITS);
+
+	for(int i=0 ; i<num_units ; i++)
+		apply_saved_unit_port(units[i].port_name);
 }
 
 void MCU_add_port(const char *port_name_c)
@@ -3582,6 +4055,9 @@ void MCU_remove_port(const char *port_name_c)
 
 		if (port->port_name == port_name)
 		{
+			if (port->manual_mode != MCU_MODE_NONE)
+				set_focus_button_mode(NULL, MCU_MODE_NONE);
+
 			if (port->output_port != NULL)
 				MIDIPORT_close_output(port->output_port);
 
@@ -3637,32 +4113,38 @@ void MCU_call_very_often(void)
 
 	drain_messages();
 
-	const bool sequencer_has_focus = sequencer_mode_is_enabled();
+	// Remember the mode that is shown, so that the board keeps it when the
+	// focused window is not enabled for any unit.
+	{
+		const int focus_mode = get_focus_mode();
+
+		if (focus_mode != MCU_MODE_NONE)
+		{
+			g_fallback_mode = focus_mode;
+
+			// Return to normal keyboard-focus following when focus moves to a
+			// mode that is enabled somewhere. The focus-button override is only
+			// needed while focus is in a mode that no unit is configured for.
+			if (g_focus_button_mode != MCU_MODE_NONE && focus_mode != g_focus_button_mode)
+				set_focus_button_mode(NULL, MCU_MODE_NONE);
+		}
+	}
 
 	for(McuPort *port : g_ports)
-		process_port(port, sequencer_has_focus);
+		process_port(port);
 }
 
 void MCU_set_sequencer_has_focus(bool has_focus)
 {
 	g_sequencer_has_focus = has_focus;
-
-	if (has_focus && MCU_sequencer_enabled())
-		g_fallback_mode = MCU_MODE_NONE;
 }
 
 void MCU_set_editor_has_focus(bool has_focus)
 {
 	g_editor_has_focus = has_focus;
-
-	if (has_focus && MCU_editor_enabled())
-		g_fallback_mode = MCU_MODE_NONE;
 }
 
 void MCU_set_mixer_has_focus(bool has_focus)
 {
 	g_mixer_has_focus = has_focus;
-
-	if (has_focus && MCU_mixer_enabled())
-		g_fallback_mode = MCU_MODE_NONE;
 }
