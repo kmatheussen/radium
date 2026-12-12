@@ -4029,11 +4029,15 @@ static void *create_plugin_data(const SoundPluginType *plugin_type, struct Sound
   //const char *filename="/home/kjetil/brenn/downloaded/temp/CATEGORY/BELL/CHURCH/CHRBEL01.XI";
   //const char *filename="/gammelhd/gammelhd/gammel_lyd/2_channel_short.wav";
   //const char *filename="/gammelhd/gammelhd/gammelhd/gammel_lyd/d_lydfiler/instrument/keyboard/mellotron.sf2";
+
+  // synth_bass.wav is a copy of 016.WAV with a "smpl" root-note chunk. The
+  // root note makes it play in tune, unlike 016.WAV, which is kept unchanged
+  // for backward compatibility with songs that refer to it.
   filepath_t default_sound_filename = appendFilePaths(OS_get_program_path2(),
                                                       appendFilePaths(make_filepath(L"sounds"),
                                                                       !strcmp(plugin_type->name, g_click_name)
                                                                       ? make_filepath(L"243749__unfa__metronome-1khz-weak-pulse.flac")
-                                                                      : make_filepath(L"016.WAV")));
+                                                                      : make_filepath(L"synth_bass.wav")));
   
   Data *data = create_data(samplerate,NULL,default_sound_filename,0,RESAMPLER_CUBIC, true, is_loading); // cubic is the default
 
