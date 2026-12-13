@@ -2464,7 +2464,6 @@ public:
     set_arrow_style(arrow10);
     set_arrow_style(arrow7, false);
     set_arrow_style(browserArrow, false);
-    set_arrow_style(mixerstripArrow, false);
     if(pipe_label!=NULL)
       set_arrow_style(pipe_label,false);
 
