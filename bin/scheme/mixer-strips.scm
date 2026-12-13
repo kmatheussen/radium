@@ -749,7 +749,9 @@
 
            (define name (get-mixer-strip-name instrument-id strips-config))
            
-           (define text-color (get-instrument-name-text-color instrument-id))
+           (define text-color (if is-current-mixer-strip
+                                  *text-color*
+                                  (get-instrument-name-text-color instrument-id)))
 
            (define background (get-instrument-name-background-color instrument-id))
 

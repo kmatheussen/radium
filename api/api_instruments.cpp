@@ -4035,7 +4035,7 @@ void API_call_me_when_current_instrument_has_been_changed(void){
   
   // schedule to run later. May have been called from places that are complicated, for instance when deleting an instrument.
 
-  QTimer::singleShot(1,[]
+  QTimer::singleShot(0,[]
                      {
   
                        QVector<func_t*> to_remove;
