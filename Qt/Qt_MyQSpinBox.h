@@ -51,21 +51,21 @@ struct MyQSpinBox : public GL_PauseCaller, public QSpinBox{
 
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
-    obtain_keyboard_focus();
+    obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QSpinBox::focusInEvent(e);                                             
     GL_unlock();
   }                                                                     
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
-    release_keyboard_focus();
+    release_keyboard_focus_from_widget(this);
     GL_lock();
     QSpinBox::focusOutEvent(e);                                            
     GL_unlock();
   }                                                                     
   void hideEvent ( QHideEvent *e ) override {                                
     //printf("Got hideEvent\n");
-    release_keyboard_focus();
+    release_keyboard_focus_from_widget(this);
     QSpinBox::hideEvent(e);                                            
   }                                                                     
   void 	wheelEvent ( QWheelEvent * event ) override {

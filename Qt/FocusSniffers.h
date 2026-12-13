@@ -46,7 +46,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
   void focusInEvent ( QFocusEvent *e ) override {                       \
     printf("  FOCUS IN\n");                                             \
     if(dontsniff==false)                                                \
-      obtain_keyboard_focus();                                          \
+      obtain_keyboard_focus_from_widget(this);                          \
     GL_lock();                                                          \
     Class::focusInEvent(e);                                             \
     GL_unlock();                                                        \
@@ -54,7 +54,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
   void focusOutEvent ( QFocusEvent *e ) override {                      \
     printf("  FOCUS OUT\n");                                             \
     if(dontsniff==false) {                                              \
-      release_keyboard_focus();                                         \
+      release_keyboard_focus_from_widget(this);                         \
     }                                                                   \
     GL_lock();                                                          \
     Class::focusOutEvent(e);                                            \
@@ -62,7 +62,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
   }                                                                     \
   void hideEvent (QHideEvent * event_) override {                       \
     if(dontsniff==false) {                                              \
-      release_keyboard_focus();                                         \
+      release_keyboard_focus_from_widget(this);                         \
     }                                                                   \
     Class::hideEvent(event_);                                            \
   }                                                                     \
@@ -112,7 +112,7 @@ class FocusSnifferQsciScintilla : public GL_PauseCaller, public QsciScintilla{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus_without_greying();
+      obtain_keyboard_focus_without_greying_from_widget(this);
     GL_lock();
     QsciScintilla::focusInEvent(e);                                             
     GL_unlock();
@@ -120,7 +120,7 @@ class FocusSnifferQsciScintilla : public GL_PauseCaller, public QsciScintilla{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QsciScintilla::focusOutEvent(e);                                            
@@ -128,7 +128,7 @@ class FocusSnifferQsciScintilla : public GL_PauseCaller, public QsciScintilla{
   }                                                                     
   void hideEvent (QHideEvent * event_) override {
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                 
     QsciScintilla::hideEvent(event_);          
   }
@@ -169,7 +169,7 @@ class FocusSnifferQTextEdit : public GL_PauseCaller, public QTextEdit{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QTextEdit::focusInEvent(e);                                             
     GL_unlock();
@@ -177,7 +177,7 @@ class FocusSnifferQTextEdit : public GL_PauseCaller, public QTextEdit{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QTextEdit::focusOutEvent(e);                                            
@@ -185,7 +185,7 @@ class FocusSnifferQTextEdit : public GL_PauseCaller, public QTextEdit{
   }                                                                     
   void hideEvent (QHideEvent * event_) override {
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                 
     QTextEdit::hideEvent(event_);          
   }                                   
@@ -213,7 +213,7 @@ class FocusSnifferQSpinBox : public GL_PauseCaller, public QSpinBox{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QSpinBox::focusInEvent(e);                                             
     GL_unlock();
@@ -222,7 +222,7 @@ class FocusSnifferQSpinBox : public GL_PauseCaller, public QSpinBox{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QSpinBox::focusOutEvent(e);                                            
@@ -231,7 +231,7 @@ class FocusSnifferQSpinBox : public GL_PauseCaller, public QSpinBox{
   
   void hideEvent (QHideEvent * event_) override {
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                 
     QSpinBox::hideEvent(event_);          
   }
@@ -284,7 +284,7 @@ class FocusSnifferQDoubleSpinBox : public GL_PauseCaller, public QDoubleSpinBox{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QDoubleSpinBox::focusInEvent(e);                                             
     GL_unlock();
@@ -292,7 +292,7 @@ class FocusSnifferQDoubleSpinBox : public GL_PauseCaller, public QDoubleSpinBox{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QDoubleSpinBox::focusOutEvent(e);                                            
@@ -301,7 +301,7 @@ class FocusSnifferQDoubleSpinBox : public GL_PauseCaller, public QDoubleSpinBox{
   void hideEvent ( QHideEvent *e ) override {                                
     //printf("Got hideEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     QDoubleSpinBox::hideEvent(e);                                            
   }                                                                     
@@ -339,7 +339,7 @@ class FocusSnifferQListWidget : public GL_PauseCaller, public QListWidget{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QListWidget::focusInEvent(e);                                             
     GL_unlock();
@@ -347,7 +347,7 @@ class FocusSnifferQListWidget : public GL_PauseCaller, public QListWidget{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QListWidget::focusOutEvent(e);                                            
@@ -356,7 +356,7 @@ class FocusSnifferQListWidget : public GL_PauseCaller, public QListWidget{
   void hideEvent ( QHideEvent *e ) override {                                
     //printf("Got hideEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     QListWidget::hideEvent(e);                                            
   }                                                                     
@@ -381,7 +381,7 @@ class FocusSnifferQComboBox : public GL_PauseCaller, public QComboBox{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("combo Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QComboBox::focusInEvent(e);                                             
     GL_unlock();
@@ -389,7 +389,7 @@ class FocusSnifferQComboBox : public GL_PauseCaller, public QComboBox{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("combo Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QComboBox::focusOutEvent(e);                                            
@@ -400,7 +400,7 @@ class FocusSnifferQComboBox : public GL_PauseCaller, public QComboBox{
     //printf("Got hideEvent\n");
     const bool had_focus = hasFocus();
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     QComboBox::hideEvent(e);
     if (had_focus)
@@ -428,7 +428,7 @@ class FocusSnifferQFileDialog : public GL_PauseCaller, public QFileDialog{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("combo Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QComboBox::focusInEvent(e);                                             
     GL_unlock();
@@ -436,7 +436,7 @@ class FocusSnifferQFileDialog : public GL_PauseCaller, public QFileDialog{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("combo Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     GL_lock();
     QComboBox::focusOutEvent(e);                                            
@@ -447,7 +447,7 @@ class FocusSnifferQFileDialog : public GL_PauseCaller, public QFileDialog{
     //printf("Got hideEvent\n");
     const bool had_focus = hasFocus();
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }                                                                   
     QComboBox::hideEvent(e);
     if (had_focus)
@@ -476,7 +476,7 @@ class FocusSnifferQTableWidget : public QTableWidget{
   void focusInEvent ( QFocusEvent *e ) override {                                 
     printf("Got focusInEvent\n");
     if(dontsniff==false)
-      obtain_keyboard_focus();
+      obtain_keyboard_focus_from_widget(this);
     GL_lock();
     QTableWidget::focusInEvent(e);                                             
     GL_unlock();
@@ -484,7 +484,7 @@ class FocusSnifferQTableWidget : public QTableWidget{
   void focusOutEvent ( QFocusEvent *e ) override {                                
     printf("Got focusOutEvent\n");
     if(dontsniff==false) {
-      release_keyboard_focus();
+      release_keyboard_focus_from_widget(this);
     }    
     GL_lock();                                                               
     QTableWidget::focusOutEvent(e);                                            

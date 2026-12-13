@@ -840,36 +840,67 @@ static void set_grey_editor(bool new_value){
   }
 }
 
-void obtain_keyboard_focus_without_greying(void){
-  if (g_radium_runs_custom_exec==false){
-    editor_has_keyboard = false;
-    set_grey_editor(false);
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+static QPointer<QWidget> g_keyboard_focus_owner;
+
+static void obtain_keyboard_focus_internal(QWidget *widget, bool grey_editor)
+{
+	if (g_radium_runs_custom_exec == false)
+	{
+		g_keyboard_focus_owner = widget;
+		editor_has_keyboard = false;
+		set_grey_editor(grey_editor ? !editor_has_keyboard_focus() : false);
+	}
 }
 
-void obtain_keyboard_focus(void){
-  //printf("OBTAIN_KEYBOARD_FOCUS called.... ");
-  if (g_radium_runs_custom_exec==false){
-    //printf("... Got it\n");
-    editor_has_keyboard = false;
-    set_grey_editor(!editor_has_keyboard_focus());
-  }else{
-    //printf("... Failed\n");
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+void obtain_keyboard_focus_without_greying_from_widget(QWidget *widget)
+{
+	obtain_keyboard_focus_internal(widget, false);
 }
 
-void release_keyboard_focus(void){
-  //printf("  RELEASE keyboard focus called.... ");
-  if (g_radium_runs_custom_exec==false){
-    //printf("... Got it\n");
-    editor_has_keyboard = true;
-    set_grey_editor(!editor_has_keyboard_focus());
-  }else{
-    //printf("... Failed\n");
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+void obtain_keyboard_focus_without_greying(void)
+{
+	obtain_keyboard_focus_internal(QApplication::focusWidget(), false);
+}
+
+void obtain_keyboard_focus_from_widget(QWidget *widget)
+{
+	obtain_keyboard_focus_internal(widget, true);
+}
+
+void obtain_keyboard_focus(void)
+{
+	obtain_keyboard_focus_internal(QApplication::focusWidget(), true);
+}
+
+static void release_keyboard_focus_internal(QWidget *widget, bool only_if_owner)
+{
+	if (g_radium_runs_custom_exec != false)
+		return;
+
+	if (only_if_owner)
+	{
+		QWidget *owner = g_keyboard_focus_owner.data();
+
+		// Another widget has claimed the keyboard and still has Qt focus.
+		// Do not let a hide/focus-out event from an unrelated widget release
+		// the keyboard from it.
+		if (owner != NULL && owner != widget && owner->hasFocus() && owner->isVisible())
+			return;
+	}
+
+	g_keyboard_focus_owner = NULL;
+	editor_has_keyboard = true;
+	set_grey_editor(!editor_has_keyboard_focus());
+}
+
+void release_keyboard_focus_from_widget(QWidget *widget)
+{
+	release_keyboard_focus_internal(widget, true);
+}
+
+void release_keyboard_focus(void)
+{
+	release_keyboard_focus_internal(NULL, false);
 }
 
 void obtain_keyboard_focus_counting(void){

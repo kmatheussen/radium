@@ -21,7 +21,19 @@ extern bool a_radium_window_has_focus(void);
 #  ifdef __cplusplus
 }
 #endif
-  
+
+#ifdef __cplusplus
+
+class QWidget;
+
+// FocusSniffer variants. The widget that receives/loses Qt focus passes
+// itself, so an unrelated widget's hide/focus-out event cannot release the
+// keyboard from the widget that currently owns it.
+extern void obtain_keyboard_focus_without_greying_from_widget(QWidget *widget);
+extern void obtain_keyboard_focus_from_widget(QWidget *widget);
+extern void release_keyboard_focus_from_widget(QWidget *widget);
+
+#endif
 
 #endif
 
