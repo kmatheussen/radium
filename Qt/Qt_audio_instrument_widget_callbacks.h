@@ -407,6 +407,7 @@ public:
   Compressor_widget *_comp_widget;
   LLM_fx_tune_widget *_fx_tune_widget;
   MyQCheckBox *_llm_checkbox;
+  bool _llm_checkbox_was_checked = false;
   Section_enabled_indicator *_compressor_enabled_indicator;
   Section_enabled_indicator *_equalizer_enabled_indicator;
 
@@ -419,9 +420,6 @@ public:
 
   SizeType _size_type;
   SizeType _size_type_before_hidden;
-  // Set while the widget is hidden, where its minimum height is temporarily
-  // dropped so it does not prevent the lower tabs from being minimized.
-  int _minimum_height_before_hidden = -1;
   //bool _was_large_before_hidden;
 
   static void set_arrow_style(QWidget *arrow, bool set_size_policy=true){
@@ -3053,18 +3051,6 @@ public:
       S7CALL2(void_void,"FROM_C-minimize-lowertab");
   }
 
-  QSize sizeHint(void) const override
-  {
-    // A page hidden inside the instruments QStackedWidget must not decide the
-    // size of the currently shown page. Its size hint still includes the LLM
-    // terminal if it was left open, which otherwise keeps the instrument
-    // widget at the previous instrument's height after switching instruments.
-    if (!isVisible())
-      return QSize(0, 0);
-
-    return QWidget::sizeHint();
-  }
-
   void hideEvent(QHideEvent * event) override
   {
     SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
@@ -3087,21 +3073,11 @@ public:
       //show_small();  // If not, all instrument widgets will have large height.
     }
 
-    // A hidden tab page still contributes its minimum height when the lower
-    // tab widget computes its own minimum size (QStackedLayout includes all
-    // pages, not only the current one). calledRegularlyByParent() raises this
-    // widget's minimum height to fit its scroll area, and while the LLM
-    // terminal is visible that height is much larger. If it is kept, the
-    // hidden Instrument tab makes it impossible to minimize the lower tabs
-    // when another tab (for instance the Sequencer) is selected. Drop the
-    // minimum height while hidden and restore it in showEvent.
-    if (_size_type == SIZETYPE_NORMAL && _minimum_height_before_hidden < 0) {
-      _minimum_height_before_hidden = minimumHeight();
-      // 0 means "no explicit minimum height", which makes Qt fall back to
-      // the (large) minimumSizeHint, so use 1 instead.
-      setMinimumHeight(1);
-      number_of_minheight_incs = 0;
-      updateGeometry();
+    // The terminal is a fixed-height row below the scroll area. Close it while
+    // this page is hidden so its height does not keep the lower tabs expanded.
+    if (_llm_checkbox != NULL && _llm_checkbox->isChecked()){
+      _llm_checkbox_was_checked = true;
+      _llm_checkbox->setChecked(false);
     }
   }
   
@@ -3110,6 +3086,11 @@ public:
     SoundPlugin *plugin = (SoundPlugin*)_patch->patchdata;
     if (plugin != NULL)
       ATOMIC_SET(plugin->is_visible, true);
+
+    if (_llm_checkbox != NULL && _llm_checkbox_was_checked){
+      _llm_checkbox_was_checked = false;
+      _llm_checkbox->setChecked(true);
+    }
     
     // Restore the saved size type. The saved patch state is authoritative
     // since _size_type_before_hidden can be clobbered by a hide event that
@@ -3119,22 +3100,10 @@ public:
                                     ? _patch->widget_height_type
                                     : _size_type_before_hidden;
     
-    if (restore_type != SIZETYPE_NORMAL) {
+    if (restore_type != SIZETYPE_NORMAL)
       change_height(restore_type);
-      _minimum_height_before_hidden = -1;
-    } else {
-      if (_minimum_height_before_hidden >= 0) {
-        // Only restore if the height is still cleared. If it was changed
-        // while hidden (for instance by hiding the LLM terminal), that newer
-        // value is the correct one.
-        if (minimumHeight() <= 1)
-          setMinimumHeight(_minimum_height_before_hidden);
-        _minimum_height_before_hidden = -1;
-        updateGeometry();
-      }
-      if (!instrumentInMixer())
-        S7CALL2(void_void,"FROM_C-minimize-lowertab");
-    }
+    else if (!instrumentInMixer())
+      S7CALL2(void_void,"FROM_C-minimize-lowertab");
 
     // Start the height auto-fit immediately instead of waiting for the next
     // Instruments_widget timer tick. Defer it so the layout has been updated.
