@@ -1499,6 +1499,24 @@ void s7extra_callFunc2_void_int_int(const char *funcname, int64_t arg1, int64_t 
   s7extra_callFunc_void_int_int((const func_t*)find_scheme_value(s7, funcname), arg1, arg2);
 }
 
+void s7extra_callFunc_void_int_instrument(const func_t *func, int64_t arg1, instrument_t arg2)
+{
+  ScopedEvalTracker eval_tracker;
+
+  catch_call(s7,
+             S7_LIST(s7,
+                        (s7_pointer)func,
+                        eval_tracker.p(s7_make_integer(s7, arg1)),
+                        eval_tracker.p(s7extra_make_instrument(s7, arg2))
+                        )
+             );
+}
+
+void s7extra_callFunc2_void_int_instrument(const char *funcname, int64_t arg1, instrument_t arg2)
+{
+  s7extra_callFunc_void_int_instrument((const func_t*)find_scheme_value(s7, funcname), arg1, arg2);
+}
+
 void s7extra_callFunc_void_int_int_int(const func_t *func, int64_t arg1, int64_t arg2, int64_t arg3){
   ScopedEvalTracker eval_tracker;
   
