@@ -980,6 +980,16 @@
    ))
 
 
+(define (FROM_C-show-llm-fx-tune-popup-menu) 
+  (popup-menu
+   (get-keybinding-configuration-popup-menu-entries "ra:toggle-llm-fx-tune"
+                                                    '()
+                                                    "FOCUS_MIXER")
+   "-------------"
+   "Help keybindings" show-keybinding-help-window
+   ))
+
+
 (define (FROM_C-reset-instrument-a/b-popup-menu abnum)
   (popup-menu
    (get-keybinding-configuration-popup-menu-entries "ra:reset-instrument-config-num"
@@ -3317,6 +3327,7 @@ ra.evalScheme "(pmg-start (ra:create-new-instrument-conf) (lambda (descr) (creat
   ;;(c-display "background-color:" background-color)
   (draw-button gui text is-selected x1 y1 x2 y2 color
                :background-color background-color
+               :mutesolo-type type
                :is-hovering is-hovering
                :y-border border
                :x-border border

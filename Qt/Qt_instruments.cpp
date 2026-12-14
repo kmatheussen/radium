@@ -1223,6 +1223,15 @@ int64_t MIXERSTRIP_create_instrument_widget(instrument_t instrument_id, int widt
   return S7CALL2(int_instrument_int_int, "FROM_C-create-instrument-widget-mixer-strip", instrument_id, width, height);
 }
 
+// Change the instrument of an existing current-instrument strip without
+// replacing the strip widget in the splitter. Replacing it makes the splitter
+// briefly use the new widget's not-yet-laid-out size hint, which collapses the
+// strip to zero width for a frame or two.
+static void MIXERSTRIP_change_instrument(int64_t guinum, instrument_t instrument_id)
+{
+  S7CALL2(void_int_instrument, "FROM_C-change-standalone-mixer-strip-instrument", guinum, instrument_id);
+}
+
 void MIXERSTRIP_call_regularly(void){
   static struct Patch *last_patch = NULL;
 
@@ -1257,6 +1266,17 @@ void MIXERSTRIP_call_regularly(void){
   }
 
   if (PATCH_get_current() != last_patch && patch_can_be_used_for_mixer_strip(PATCH_get_current())){
+
+    // Reuse the existing strip widget when possible. Replacing it makes the
+    // splitter briefly collapse the strip while the new widget's layout is
+    // not valid yet.
+    if (old_mixerstrip_widget != NULL && gui_isOpen(old_guinum) &&
+        g_mixerstriplayout != NULL &&
+        g_mixerstriplayout->indexOf(old_mixerstrip_widget) >= 0) {
+      MIXERSTRIP_change_instrument(old_guinum, PATCH_get_current()->id);
+      last_patch = PATCH_get_current();
+      return;
+    }
 
     last_patch = NULL;
 

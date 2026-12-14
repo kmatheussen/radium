@@ -615,6 +615,18 @@
                                   ;;(c-display "REST:" rest)
                                   (confs (car rest) :is-unique)))
                   ((:scan-instruments!) (scan-instruments!))
+                  ((:set-initial-instruments!)
+                   ;; Used by the current-instrument mixer strip when the
+                   ;; current instrument changes. Reuse the existing config
+                   ;; object instead of creating a new one, which would create
+                   ;; another hidden config GUI and another set of callbacks.
+                   (begin
+                     (set! initial-instruments (car rest))
+                     (set! first-time #t)
+                     (set! confs (make-hash-table 100 equal?))
+                     (scan-instruments!)
+                     (when (<gui> :is-visible config-gui)
+                       (recreate-config-gui-content))))
                   ((:is-standalone) is-standalone)
                   ((:reset!) (begin
                                (reset!)
@@ -737,7 +749,9 @@
 
            (define name (get-mixer-strip-name instrument-id strips-config))
            
-           (define text-color (get-instrument-name-text-color instrument-id))
+           (define text-color (if is-current-mixer-strip
+                                  *text-color*
+                                  (get-instrument-name-text-color instrument-id)))
 
            (define background (get-instrument-name-background-color instrument-id))
 
@@ -2915,6 +2929,21 @@
       (set! is-calling-remake #f)))
 
 
+  ;; Changes the instrument of an existing current-instrument strip without
+  ;; replacing the wrapper widget. The wrapper is a child of the main
+  ;; horizontal splitter, and replacing it with a newly created widget makes
+  ;; the splitter briefly see the new widget's not-yet-laid-out size hint and
+  ;; collapse the strip to zero width. Rebuilding the inner strip in place
+  ;; keeps the wrapper in the splitter, so the strip never disappears.
+  (define (set-instrument new-instrument-id)
+    (set! instrument-id new-instrument-id)
+    (strips-config :set-initial-instruments! (list instrument-id))
+    (<gui> :disable-updates parent)
+    (remake (<gui> :width parent) (<gui> :height parent))
+    (<gui> :enable-updates parent)
+    (<gui> :update-recursively parent))
+
+
   ;;(c-display "  Calling remake from constructor")
   (remake width height)
   
@@ -2933,6 +2962,7 @@
              (set! is-resizing #f))))
   
   (define mixer-strips-object (make-mixer-strips-object :gui parent
+                                                        :set-instrument set-instrument
                                                         :remake (lambda (list-of-modified-instrument-ids)
                                                                   ;;(c-display "  Calling remake from global callback")
                                                                   (remake (<gui> :width parent) (<gui> :height parent)))))
@@ -2960,6 +2990,12 @@
 
 (define (FROM_C-create-instrument-widget-mixer-strip instrument-id width height)
   (FROM_C-create-standalone-mixer-strip instrument-id width height #t #t))
+
+(define (FROM_C-change-standalone-mixer-strip-instrument guinum instrument-id)
+  (let ((object (get-mixer-strips-object-from-gui guinum)))
+    (if (and object (object :set-instrument))
+        ((object :set-instrument) instrument-id)
+        #f)))
 
 
 #!
@@ -3119,6 +3155,7 @@
 (define-struct mixer-strips-object
   :gui
   :remake
+  :set-instrument #f
   :strips-config #f
   :is-full-screen #f
   :pos #f)

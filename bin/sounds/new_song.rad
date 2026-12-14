@@ -118,6 +118,9 @@ SONG
 ?use_old_buggy_faust_note_release_behavior
 0
 
+?send_vst3_pitch_reset_when_loading
+1
+
 ?default_num_bus_channels
 2
 

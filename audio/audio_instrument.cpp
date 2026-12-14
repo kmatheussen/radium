@@ -480,6 +480,20 @@ static bool state_only_contains_plugin(hash_t *state){
   return false;
 }
 
+static void maybe_send_pitch_reset(struct SoundPlugin *plugin)
+{
+	if (plugin == NULL || plugin->type == NULL || plugin->type->send_pitch_reset == NULL)
+		return;
+
+	if (root == NULL || root->song == NULL)
+		return;
+
+	if (root->song->send_vst3_pitch_reset_when_loading == false)
+		return;
+
+	plugin->type->send_pitch_reset(plugin);
+}
+
 // x and y are ignored if audio_state!=NULL (since audio state has its own "x" and "y")
 // The function can not return false if is_loading_song==true.
 bool AUDIO_InitPatch2(struct Patch *patch, const char *type_name, const char *plugin_name, hash_t *audio_state, bool is_loading_song, bool set_as_current, float x, float y) {
@@ -542,6 +556,8 @@ bool AUDIO_InitPatch2(struct Patch *patch, const char *type_name, const char *pl
       return AUDIO_InitPatch2(patch, "Pipe", "Pipe", NULL, true, set_as_current, x, y);
     }
   }
+
+  maybe_send_pitch_reset(plugin);
 
 #if 0
   // Add this check here (and not at the beginning of the function) since type_name is NULL when creating from state.
@@ -1071,69 +1087,80 @@ bool AUDIO_maybe_warn_about_automating_bus_onoff(const struct Patch *patch, cons
   return false;
 }
 
+static void dload_audio_instrument_block(struct Blocks *block){
+  struct Tracks *track = block->tracks;
+
+  while(track!=NULL){
+    struct Patch *patch = track->patch;
+
+    if (patch!=NULL && patch->instrument == get_audio_instrument()) {
+        
+      QVector<struct FXs*> to_remove;
+        
+      VECTOR_FOR_EACH(struct FXs *, fxs, &track->fxs){
+        struct FX *fx = fxs->fx;
+        struct Patch *fx_patch = fx->patch;
+        
+        SoundPlugin *plugin = (SoundPlugin *)fx_patch->patchdata;
+        
+        if(plugin!=NULL){
+
+          int load_version = g_disk_load_radium_version_major*10000 + g_disk_load_radium_version_minor*100 + g_disk_load_radium_version_revision;
+          
+          if (!strcmp(fx->name, "Crossfade") && !strcmp("Sample Player", plugin->type->type_name) && load_version < 60974) {
+            GFX_addMessage("Warning: This song automaties the Crossfade effect in a song saved with an earlier version of Radium that had a linear mapping between the slider and the crossfade value. You might need to adjust the automation:<br>"
+                           "<UL>"
+                           "<LI>Name of Sampler instrument: \"%s\""
+                           "<LI>Block: %d: %s."
+                           "<LI>Track: %d"
+                           "</UL>",
+                           patch->name,
+                           block->l.num, block->name,
+                           track->l.num);
+          }
+          
+          if (AUDIO_maybe_warn_about_automating_bus_onoff(fx->patch, fx->name, "automation", talloc_format(" in block %d, track %d", block->l.num, track->l.num))){
+            
+            to_remove.push_back(fxs);
+            
+          } else {
+
+            fx->name = PLUGIN_get_new_name_if_name_has_changed(plugin, fx->name);
+            
+            int effect_num = PLUGIN_get_effect_num(plugin, fx->name, NULL);
+            if (effect_num >= 0){
+              
+              fx->effect_num = effect_num;
+              
+            }
+          
+            fx->color = get_effect_color(plugin, fx->effect_num);
+
+          }
+                        
+        }
+        
+      }END_VECTOR_FOR_EACH;
+
+      for(struct FXs *fxs : to_remove){
+        VECTOR_remove(&track->fxs, fxs);
+      }
+    }
+    
+    track = NextTrack(track);
+  }
+}
+
+void DLoadAudioInstrumentForBlock(struct Blocks *block){
+  R_ASSERT_RETURN_IF_FALSE(block!=NULL);
+
+  dload_audio_instrument_block(block);
+}
+
 void DLoadAudioInstrument(struct Root *newroot, struct Song *song){
   struct Blocks *block = song->blocks;
   while(block!=NULL){
-    struct Tracks *track = block->tracks;
-    while(track!=NULL){
-      struct Patch *patch = track->patch;
-
-      if (patch!=NULL && patch->instrument == get_audio_instrument()) {
-        
-        QVector<struct FXs*> to_remove;
-        
-        VECTOR_FOR_EACH(struct FXs *, fxs, &track->fxs){
-          struct FX *fx = fxs->fx;
-          struct Patch *fx_patch = fx->patch;
-          
-          SoundPlugin *plugin = (SoundPlugin *)fx_patch->patchdata;
-          
-          if(plugin!=NULL){
-
-            int load_version = g_disk_load_radium_version_major*10000 + g_disk_load_radium_version_minor*100 + g_disk_load_radium_version_revision;
-            
-            if (!strcmp(fx->name, "Crossfade") && !strcmp("Sample Player", plugin->type->type_name) && load_version < 60974) {
-              GFX_addMessage("Warning: This song automaties the Crossfade effect in a song saved with an earlier version of Radium that had a linear mapping between the slider and the crossfade value. You might need to adjust the automation:<br>"
-                             "<UL>"
-                             "<LI>Name of Sampler instrument: \"%s\""
-                             "<LI>Block: %d: %s."
-                             "<LI>Track: %d"
-                             "</UL>",
-                             patch->name,
-                             block->l.num, block->name,
-                             track->l.num);
-            }
-            
-            if (AUDIO_maybe_warn_about_automating_bus_onoff(fx->patch, fx->name, "automation", talloc_format(" in block %d, track %d", block->l.num, track->l.num))){
-              
-              to_remove.push_back(fxs);
-              
-            } else {
-
-              fx->name = PLUGIN_get_new_name_if_name_has_changed(plugin, fx->name);
-              
-              int effect_num = PLUGIN_get_effect_num(plugin, fx->name, NULL);
-              if (effect_num >= 0){
-                
-                fx->effect_num = effect_num;
-                
-              }
-            
-              fx->color = get_effect_color(plugin, fx->effect_num);
-
-            }
-                          
-          }
-          
-        }END_VECTOR_FOR_EACH;
-
-        for(struct FXs *fxs : to_remove){
-          VECTOR_remove(&track->fxs, fxs);
-        }
-      }
-      
-      track = NextTrack(track);
-    }
+    dload_audio_instrument_block(block);
     block = NextBlock(block);
   }
 

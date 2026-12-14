@@ -171,6 +171,7 @@ static const ColorConfig g_colorconfig[] = {
   {SOUNDFONT_COLOR_NUM,         "soundfont",          "Browser: Soundfont", false},
   {SOUNDFILE_COLOR_NUM,         "soundfile",          "Browser: Sound file", false},
   {CURRENT_SOUNDFILE_COLOR_NUM, "current_soundfile",  "Current sound file", false},
+  {INSTRUMENT_LLM_BACKGROUND_COLOR_NUM, "instrument_llm_background", "Instrument LLM background color", false},
       
   {SLIDER1_COLOR_NUM,           "slider1",            "Slider 1", false},
   {SLIDER2_COLOR_NUM,           "slider2",            "Slider 2", false},
@@ -746,6 +747,14 @@ QColor get_config_qcolor(QString colorname){
   }
 }
 
+static bool is_llm_widget(QWidget *widget){
+  for(QWidget *w = widget ; w != NULL ; w = w->parentWidget())
+    if (w->objectName() == "llm_fx_tune_widget")
+      return true;
+
+  return false;
+}
+
 static void updatePalette(EditorWidget *my_widget, QWidget *widget, QPalette &pal){
 
   /*
@@ -800,6 +809,18 @@ static void updatePalette(EditorWidget *my_widget, QWidget *widget, QPalette &pa
     pal.setColor(QPalette::Active, QPalette::Base, c);
     pal.setColor(QPalette::Inactive, QPalette::Base, c);
     pal.setColor(QPalette::Disabled, QPalette::Base, c.lighter(80));
+
+    if (is_llm_widget(widget)){
+      const QColor llm_background = get_qcolor(INSTRUMENT_LLM_BACKGROUND_COLOR_NUM);
+
+      pal.setColor(QPalette::Active, QPalette::Window, llm_background);
+      pal.setColor(QPalette::Inactive, QPalette::Window, llm_background);
+      pal.setColor(QPalette::Disabled, QPalette::Window, llm_background.lighter(95));
+
+      pal.setColor(QPalette::Active, QPalette::Base, llm_background);
+      pal.setColor(QPalette::Inactive, QPalette::Base, llm_background);
+      pal.setColor(QPalette::Disabled, QPalette::Base, llm_background.lighter(80));
+    }
 
     if (dynamic_cast<QMenu*>(widget)!=NULL)
       pal.setBrush(QPalette::Highlight, (const QBrush&)QBrush(get_qcolor(MENU_CURRENT_ENTRY_COLOR_NUM)));
@@ -1120,12 +1141,12 @@ void GFX_reload_qt_stylesheets(bool only_for_testing)
 	QString label_sheet = "QLabel { color: " + get_qcolor(LABEL_COLOR_NUM).name(QColor::HexArgb) + "}";
 
 	QString instrument_arrow_sheet =
-		"QLabel#browserArrow, QLabel#controlsArrow, QLabel#arrow2, QLabel#arrow3, QLabel#arrow7, QLabel#mixerstripArrow {"
+		"QLabel#browserArrow, QLabel#controlsArrow, QLabel#arrow2, QLabel#arrow3, QLabel#arrow7 {"
 		" color: #ff686e54; border: 1px solid #ff686e54; border-radius: 3px; }"
 		"QLabel#arrow4, QLabel#arrow5, QLabel#arrow6, QLabel#arrow8, QLabel#arrow9, QLabel#arrow10 {"
 		" color: #ff686e54; }"
 		"QLabel#browserArrow:disabled, QLabel#controlsArrow:disabled, QLabel#arrow2:disabled,"
-		"QLabel#arrow3:disabled, QLabel#arrow7:disabled, QLabel#mixerstripArrow:disabled,"
+		"QLabel#arrow3:disabled, QLabel#arrow7:disabled,"
 		"QLabel#arrow4:disabled, QLabel#arrow5:disabled,"
 		"QLabel#arrow6:disabled, QLabel#arrow8:disabled, QLabel#arrow9:disabled, QLabel#arrow10:disabled {"
 		" color: #ff6a6864; border-color: #ff6a6864; }";
@@ -1310,6 +1331,9 @@ static int get_legacy_color_pass(enum ColorNums colornum)
 
 	if (colornum == EDIT_MODE_COLOR_NUM)
 		return 2; // Added later, comes after all legacy colors.
+
+	if (colornum == INSTRUMENT_LLM_BACKGROUND_COLOR_NUM)
+		return 3; // Added later, must not shift the legacy enum order.
 
 	return 0;
 }

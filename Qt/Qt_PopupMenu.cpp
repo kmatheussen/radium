@@ -3012,6 +3012,15 @@ bool GFX_ActiveWindowHasHamburgerButton(void)
 	return get_hamburger_button_for_active_window() != NULL;
 }
 
+// Returns true if the window that currently has keyboard focus is not the main window, but has
+// a hamburger button. Left alt should open the hamburger popup for such a window even when the
+// main menu bar is enabled, since the sequencer and mixer windows don't have a menu bar.
+bool GFX_ActiveNonMainWindowHasHamburgerButton(void)
+{
+	QWidget *button = get_hamburger_button_for_active_window();
+	return button != NULL && button->window() != g_main_window;
+}
+
 // Opens the hamburger popup menu at the position of the provided button, or, if button is
 // NULL, at the position of the hamburger button in the focused window. Falls back to the
 // main window's hamburger button if no button is available.

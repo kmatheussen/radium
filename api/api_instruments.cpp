@@ -1247,6 +1247,17 @@ void toggleInstrumentWidgetSizeType(instrument_t instrument_id, int size_type){
   AUDIOWIDGET_toggle_size_type(patch, (SizeType)size_type);
 }
 
+void toggleLlmFxTune(instrument_t instrument_id){
+  struct Patch *patch = getAudioPatchFromNum(instrument_id);
+  if(patch==NULL)
+    return;
+
+  if (InstrumentWidget_get_audio_instrument_widget(patch)==NULL)
+    return;
+
+  AUDIOWIDGET_toggle_llm_fx_tune(patch);
+}
+
 void resetInstrumentEffects(instrument_t instrument_id){
   struct Patch *patch = getAudioPatchFromNum(instrument_id);
   if(patch==NULL)
@@ -3112,6 +3123,11 @@ static void addModulator2(instrument_t instrument_id, const char *effect_name, i
     MODULATOR_maybe_create_and_add_target(patch, effect_num, supposed_to_already_have_modulator);
 
   }
+
+  // Rebuild the slider strings so the "[m]" modulator marker appears (or
+  // disappears) immediately. Without this, it is only updated the next time
+  // the slider value changes, for example when the user drags the slider.
+  GFX_update_instrument_widget(patch);
 }
 
 void addModulator(instrument_t instrument_id, const char *effect_name, instrument_t modulator_instrument_id){
@@ -3140,8 +3156,8 @@ void removeModulator(instrument_t instrument_id, const char *effect_name){
 
   MODULATOR_remove_target(modulator_id, patch, effect_num);
 
-  if(patch==PATCH_get_current())
-    patch->instrument->PP_Update( patch->instrument, patch, false, false );
+  // Rebuild the slider strings so the "[m]" marker disappears immediately.
+  GFX_update_instrument_widget(patch);
 }
 
 static const char *get_modulator_patch_description(const struct Patch *modulator_patch){
@@ -4019,7 +4035,7 @@ void API_call_me_when_current_instrument_has_been_changed(void){
   
   // schedule to run later. May have been called from places that are complicated, for instance when deleting an instrument.
 
-  QTimer::singleShot(1,[]
+  QTimer::singleShot(0,[]
                      {
   
                        QVector<func_t*> to_remove;

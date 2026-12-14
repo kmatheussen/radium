@@ -91,6 +91,9 @@ SONG
 ?mute_editor_automation_when_track_is_muted
 0
 
+?send_vst3_pitch_reset_when_loading
+1
+
 \
 COMMENT
 >> HASH MAP V3 BEGIN

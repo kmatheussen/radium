@@ -216,6 +216,21 @@ instrument_t PATCH_get_new_id(void){
   return make_instrument(id);
 }
 
+struct Patch *PATCH_get_from_uuid(const char *uuid){
+  if (uuid==NULL)
+    return NULL;
+
+  vector_t *v=get_all_patches();
+
+  for(int i=0 ; i < v->num_elements ; i++){
+    struct Patch *patch = (struct Patch*)v->elements[i];
+    if (patch->uuid != NULL && !strcmp(patch->uuid, uuid))
+      return patch;
+  }
+
+  return NULL;
+}
+
 struct Patch *PATCH_get_from_id(instrument_t id){
   //static int num_calls = 0;printf("        num_calls: %d\n",num_calls++);
 
@@ -606,6 +621,20 @@ hash_t *PATCH_get_state(const struct Patch *patch){
 
   HASH_put_int(state, "widget_height_type", (int)patch->widget_height_type);
 
+  // Make it possible for block files to map system instruments (main output and
+  // the five permanent buses) back to the corresponding instruments in the
+  // song they are loaded into.
+  if (patch->instrument==get_audio_instrument()) {
+    SoundPlugin *plugin = (SoundPlugin*)patch->patchdata;
+    if (plugin != NULL) {
+      int bus_num = PLUGIN_get_bus_num(plugin->type);
+      if (bus_num >= 0)
+        HASH_put_chars(state, "permanent_patch", talloc_format("bus%d", bus_num+1));
+      else if (patch->id.id==0)
+        HASH_put_chars(state, "permanent_patch", "main");
+    }
+  }
+
   return state;
 }
 
@@ -766,6 +795,36 @@ struct Patch *PATCH_create_midi(const char *name){
   MIDI_InitPatch(patch);
 
   PATCH_add_to_instrument(patch);
+
+  return patch;
+}
+
+// Creates a new MIDI patch with a fresh id and uuid from a serialized patch state.
+// Used when restoring instruments from block files.
+struct Patch *PATCH_create_midi_from_state(hash_t *state){
+  R_ASSERT_RETURN_IF_FALSE2(state!=NULL, NULL);
+
+  const char *name = HASH_has_key(state, "name") ? HASH_get_chars(state, "name") : NULL;
+
+  struct Patch *patch = PATCH_create_midi(name);
+
+  apply_patch_state(patch, state);
+
+  if (HASH_has_key(state, "name_is_edited"))
+    patch->name_is_edited = HASH_get_int(state, "name_is_edited")==1;
+
+  if (HASH_has_key(state, "wide_mixer_strip"))
+    patch->wide_mixer_strip = HASH_get_bool(state, "wide_mixer_strip");
+
+  if (HASH_has_key(state, "always_receive_MIDI_input"))
+    ATOMIC_SET(patch->always_receive_midi_input, HASH_get_bool(state, "always_receive_MIDI_input"));
+
+  if (HASH_has_key(state, "widget_height_type"))
+    patch->widget_height_type = (PatchWidgetSizeType)HASH_get_int(state, "widget_height_type");
+
+  hash_t *midi_state = HASH_get_hash(state, "MIDI");
+  if (midi_state != NULL)
+    MIDI_apply_state_to_patchdata(patch->patchdata, midi_state);
 
   return patch;
 }

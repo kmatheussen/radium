@@ -840,36 +840,67 @@ static void set_grey_editor(bool new_value){
   }
 }
 
-void obtain_keyboard_focus_without_greying(void){
-  if (g_radium_runs_custom_exec==false){
-    editor_has_keyboard = false;
-    set_grey_editor(false);
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+static QPointer<QWidget> g_keyboard_focus_owner;
+
+static void obtain_keyboard_focus_internal(QWidget *widget, bool grey_editor)
+{
+	if (g_radium_runs_custom_exec == false)
+	{
+		g_keyboard_focus_owner = widget;
+		editor_has_keyboard = false;
+		set_grey_editor(grey_editor ? !editor_has_keyboard_focus() : false);
+	}
 }
 
-void obtain_keyboard_focus(void){
-  //printf("OBTAIN_KEYBOARD_FOCUS called.... ");
-  if (g_radium_runs_custom_exec==false){
-    //printf("... Got it\n");
-    editor_has_keyboard = false;
-    set_grey_editor(!editor_has_keyboard_focus());
-  }else{
-    //printf("... Failed\n");
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+void obtain_keyboard_focus_without_greying_from_widget(QWidget *widget)
+{
+	obtain_keyboard_focus_internal(widget, false);
 }
 
-void release_keyboard_focus(void){
-  //printf("  RELEASE keyboard focus called.... ");
-  if (g_radium_runs_custom_exec==false){
-    //printf("... Got it\n");
-    editor_has_keyboard = true;
-    set_grey_editor(!editor_has_keyboard_focus());
-  }else{
-    //printf("... Failed\n");
-  }
-  //root->song->tracker_windows->must_redraw_editor = true;
+void obtain_keyboard_focus_without_greying(void)
+{
+	obtain_keyboard_focus_internal(QApplication::focusWidget(), false);
+}
+
+void obtain_keyboard_focus_from_widget(QWidget *widget)
+{
+	obtain_keyboard_focus_internal(widget, true);
+}
+
+void obtain_keyboard_focus(void)
+{
+	obtain_keyboard_focus_internal(QApplication::focusWidget(), true);
+}
+
+static void release_keyboard_focus_internal(QWidget *widget, bool only_if_owner)
+{
+	if (g_radium_runs_custom_exec != false)
+		return;
+
+	if (only_if_owner)
+	{
+		QWidget *owner = g_keyboard_focus_owner.data();
+
+		// Another widget has claimed the keyboard and still has Qt focus.
+		// Do not let a hide/focus-out event from an unrelated widget release
+		// the keyboard from it.
+		if (owner != NULL && owner != widget && owner->hasFocus() && owner->isVisible())
+			return;
+	}
+
+	g_keyboard_focus_owner = NULL;
+	editor_has_keyboard = true;
+	set_grey_editor(!editor_has_keyboard_focus());
+}
+
+void release_keyboard_focus_from_widget(QWidget *widget)
+{
+	release_keyboard_focus_internal(widget, true);
+}
+
+void release_keyboard_focus(void)
+{
+	release_keyboard_focus_internal(NULL, false);
 }
 
 void obtain_keyboard_focus_counting(void){
@@ -1626,14 +1657,16 @@ protected:
                  && (OS_GFX_main_window_has_focus()
                      // Also open the hamburger popup when the sequencer or mixer runs in its
                      // own window and has keyboard focus.
-                     || (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
-                         && GFX_ActiveWindowHasHamburgerButton()))){
+                     || GFX_ActiveWindowHasHamburgerButton())){
 
         //printf(   " last_key_was_alt: %d. Time now: %f. last time: %f. press: %d. Menu active: %d.  Duration: %f\n", last_released_key_was_lalt, TIME_get_ms(), _time_of_last_alt, is_key_press, GFX_MenuActive(), TIME_get_ms()- _time_of_last_alt);
 
-        if (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false) {
+        if (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
+            || GFX_ActiveNonMainWindowHasHamburgerButton()) {
 
-          // The main menu bar is disabled. Left alt opens the hamburger popup menu instead.
+          // Either the main menu bar is disabled, or the focused window is a non-main window
+          // (sequencer/mixer) with a hamburger button but no menu bar. Left alt opens the
+          // hamburger popup menu for the focused window in both cases.
           last_key_was_lalt = false;
           menu_should_be_active = 0;
           must_return_true = true;
@@ -1818,7 +1851,12 @@ protected:
                                     && keynum == EVENT_SPACE
                                     && AnyCtrl(tevent.keyswitch);
 
-    if (g_grab_next_eventreceiver_key==false && editor_has_keyboard_focus()==false && !ctrl_space_pressed){
+    // F12 must also work while a text widget has keyboard focus. The LLM
+    // prompt takes the keyboard as soon as it is shown, and the keybinding
+    // that hides it must still be dispatched. F12 is not used for text input.
+    const bool f12_pressed = is_key_press && keynum == EVENT_F12;
+
+    if (g_grab_next_eventreceiver_key==false && editor_has_keyboard_focus()==false && !ctrl_space_pressed && !f12_pressed){
       //printf("  Returning false 2.2\n");
       return false;
     }
@@ -3338,17 +3376,6 @@ protected:
       }GL_unlock();
     }
 
-    // Ensure editor is redrawn after resizing. For some reason, it doesn't always work to set must_redraw=true in the resize event virtual method.
-    {
-      static int last_height = -1;
-      EditorWidget *editor = static_cast<EditorWidget*>(window->os_visual.widget);
-      int new_height = editor->gl_widget->height();
-      if (new_height != last_height){
-        window->must_redraw = true;
-        last_height = new_height;
-      }
-    }
-
     GL_update();
     
     SEQUENCER_WIDGET_call_very_often();
@@ -4792,8 +4819,11 @@ int radium_main(const char *arg){
   
   //g_qt_is_running = false;
 
-  if (editor->gl_widget != NULL)
-    GL_stop_widget(editor->gl_widget);
+  if (editor->gl_widget != NULL){
+    QWidget *gl_widget = editor->gl_widget;
+    editor->gl_widget = NULL;
+    GL_stop_widget(gl_widget);
+  }
 
   D(GFX_ShowProgressMessage("6", true));
   fprintf(stderr,"          ENDING 2\n");

@@ -49,6 +49,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #endif
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QResizeEvent>
 
 #ifdef USE_QT3
 # define Q3PointArray QPointArray
@@ -96,6 +97,8 @@ struct EditorLayoutWidget : public radium::KeyboardFocusFrame{
     editorSizePolicy.setHorizontalStretch(10);
     setSizePolicy(editorSizePolicy);
   }
+
+  void resizeEvent(QResizeEvent *event) override;
 };
 
 
@@ -167,8 +170,12 @@ static inline void calculateNewWindowWidthAndHeight(struct Tracker_Windows *wind
   if (g_editor==NULL || g_editor->gl_widget==NULL || g_editor->editor_layout_widget==NULL)
     return;
 
-  window->width = g_editor->editor_layout_widget->width();
-  window->height = g_editor->header_widget->height() + g_editor->gl_widget->height() + g_editor->window->bottomslider_height; //g_editor->get_editor_height();
+  int new_width = g_editor->editor_layout_widget->width();
+  int new_height = g_editor->header_widget->height() + g_editor->gl_widget->height() + g_editor->window->bottomslider_height; //g_editor->get_editor_height();
+  bool size_changed = window->width != new_width || window->height != new_height;
+
+  window->width = new_width;
+  window->height = new_height;
 
 
   if(g_is_starting_up==true)
@@ -180,6 +187,9 @@ static inline void calculateNewWindowWidthAndHeight(struct Tracker_Windows *wind
   }
     
   UpdateWBlockCoordinates(window, window->wblock);
+
+  if (size_changed)
+    window->must_redraw = true;
 
   if (g_editor->header_widget->height() != window->wblock->t.y1){
     g_editor->header_widget->setMinimumHeight(window->wblock->t.y1);
@@ -197,6 +207,15 @@ static inline void calculateNewWindowWidthAndHeight(struct Tracker_Windows *wind
     g_editor->updateEditor();      
   }
   */
+}
+
+
+inline void EditorLayoutWidget::resizeEvent(QResizeEvent *event)
+{
+  QFrame::resizeEvent(event);
+
+  if (root != NULL && root->song != NULL && root->song->tracker_windows != NULL)
+    calculateNewWindowWidthAndHeight(root->song->tracker_windows);
 }
 
 #endif

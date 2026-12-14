@@ -225,3 +225,23 @@ void SETTINGS_write_string(const char *key, QString val)
 	for (const QString &line : lines)
 	  out << line << "\n";
 }
+
+void SETTINGS_write_int(const char *key, int64_t val)
+{
+	SETTINGS_write_string(key, QString::number((qlonglong)val));
+}
+
+void SETTINGS_write_string(const char *key, const char *val)
+{
+	SETTINGS_write_string(key, QString::fromUtf8(val));
+}
+
+void SETTINGS_write_bool(const char *key, bool val)
+{
+	SETTINGS_write_string(key, QString(val ? "true" : "false"));
+}
+
+void SETTINGS_make_config_file_private(const char *key)
+{
+	(void)key;
+}

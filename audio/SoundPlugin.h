@@ -376,6 +376,13 @@ typedef struct SoundPluginType{
   void (*set_note_pitch)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
   void (*set_note_pan)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
   void (*send_raw_midi_message)(struct SoundPlugin *plugin, int block_delta_time, uint32_t msg);
+
+  // Optional. Called after the plugin has been created and all its state has
+  // been loaded. Used to send a MIDI pitch-bend reset to VST3 plugins that
+  // otherwise start with pitch bend at its minimum value instead of in the
+  // center. Must be called from the main thread.
+  void (*send_pitch_reset)(struct SoundPlugin *plugin);
+
   void (*stop_note)(struct SoundPlugin *plugin, int block_delta_time, note_t note);
 
   void (*player_is_stopped)(struct SoundPlugin *plugin); // Called when player is stopped and after all notes in all instruments have been turned off. May be NULL.
@@ -408,6 +415,22 @@ typedef struct SoundPluginType{
   float (*get_effect_value)(struct SoundPlugin *plugin, int effect_num, enum ValueFormat value_format); // Can be called from any thread. Player lock might be held.
   
   float (*get_scaled_value_from_native_value)(struct SoundPlugin *plugin, int effect_num, float native_value); // If get_effect_value might take some time to call, or the plugin could have a lot of effects, or we may obtain a lock in get_effect_value (or do other blocking operations), it could be a good idea to implement this one if possible.
+
+  // Optional machine-readable native range for LLM/UI clients. Return true
+  // only when both bounds are meaningful; unit may be NULL when unknown.
+  // Called from the main thread, without the player lock.
+  bool (*get_effect_native_range)(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, char *unit, int unit_buffer_size);
+
+  // Optional unit text for one effect ("ms", "%", "dB", ...), when the plugin
+  // knows it even though it does not report a native range. Used by the LLM
+  // effect tuner so a control value is never described as a bare 0..1 position
+  // when its unit is known. NULL means "unknown"; the buffer is left empty.
+  void (*get_effect_unit)(struct SoundPlugin *plugin, int effect_num, char *buffer, int buffersize);
+
+  // Optional one-line summary of what the plugin is (vendor, category, the
+  // plugin's own descriptive name), for LLM/UI clients that have to describe it
+  // to a user. No version numbers or capability flags. NULL when unknown.
+  void (*get_plugin_summary)(struct SoundPlugin *plugin, char *buffer, int buffersize);
 
   bool (*gui_is_visible)(struct SoundPlugin *plugin); // May be NULL. Note that the function is polled very often so it should be very efficient.
   bool (*show_gui)(struct SoundPlugin *plugin, int64_t parentgui); // If NULL, the "GUI" button will not show. Returns true if gui was opened.

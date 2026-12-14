@@ -803,6 +803,7 @@
                        :x-border 0
                        :gradient-background #t
                        :paint-implicit-border #f ;; used by the mute buttons (when implicitly muted by someone else solo-ing)
+                       :mutesolo-type #f ;; 'mute, 'solo, or 'bypass. Used instead of checking the text, so that single-letter buttons get the same color as the wide buttons.
                        :implicit-border-width 2
                        :box-rounding #f ;; if #f, rounding will be set automatically based on checkbox size.
                        :paint-black-border #f
@@ -824,16 +825,27 @@
                (set! background-color (<gui> :mix-colors background-color "red" 0.6)))
               ((string=? text "Recording")
                (set! background-color (<gui> :mix-colors background-color "red" 0.1))))
-        (cond ((string=? text "Mute")
-               (set! selected-color (<gui> :mix-colors background-color "#44ff44" 0.55)))
-              ;((string=? text "M")
-              ; (set! selected-color (<gui> :mix-colors background-color "#44ff44" 0.55)))
-              ((string=? text "Solo")
-               (set! selected-color (<gui> :mix-colors background-color "yellow" 0.75)))
-              ((string=? text "Bypass")
-               (set! selected-color (<gui> :mix-colors background-color "zoomline_text1" 0.6))))))
+        (cond ((or (eq? mutesolo-type 'mute)
+                   (string=? text "Mute"))
+               ;; Pure green is already at maximum brightness, so mix in 10% white to make it 10% brighter.
+               (set! selected-color (<gui> :mix-colors "green" "white" 0.9)))
+              ((or (eq? mutesolo-type 'solo)
+                   (string=? text "Solo"))
+               ;; Use the old bright yellow solo color. The text is painted black below for readability.
+               (set! selected-color "yellow"))
+              ((or (eq? mutesolo-type 'bypass)
+                   (string=? text "Bypass"))
+               (set! selected-color "orange")))))
 
-  (when (or (string=? text "Mute")
+  (when (and is-selected
+             (or (eq? mutesolo-type 'mute)
+                 (eq? mutesolo-type 'solo)
+                 (string=? text "Mute")
+                 (string=? text "Solo")))
+    (set! text-color "black"))
+
+  (when (or (eq? mutesolo-type 'mute)
+            (string=? text "Mute")
             (string=? text "M"))
     (define i 0)
     (while (and (< (<gui> :color-distance background-color selected-color) 0.8)

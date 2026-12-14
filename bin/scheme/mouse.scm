@@ -2192,9 +2192,11 @@
                 (<ra> :get-half-of-node-width)))
        (>= Y (+ 4 (<ra> :get-editor-scrollbar-y1)))))
 
+;; The right border of the last track is drawn at (or slightly outside) the
+;; right edge of the editor, so the resize point has to extend into the track.
 (define-match get-resize-point-track
   X _ Tracknum :> (and (>= X (- (<ra> :get-track-fx-x2 (1- Tracknum))
-                                2))
+                                (<ra> :get-half-of-node-width)))
                        Tracknum) :where (= Tracknum (<ra> :get-num-tracks)) ;; i.e. to the right of the rightmost track
   X _ Tracknum :> #f       :where (> (<ra> :get-track-x1 Tracknum) X)
   X Y Tracknum :> Tracknum :where (may-be-a-resize-point-in-track X Y Tracknum)
@@ -4444,6 +4446,11 @@
 (add-mouse-move-handler
  :move (lambda (Button X Y)
          (define resize-mouse-pointer-is-set #f)
+         (define last-track-right-border-info
+           (let ((info (get-trackwidth-info X Y)))
+             (and info
+                  (= (info :tracknum) (1- (<ra> :get-num-tracks)))
+                  info)))
          (define result
            (and *current-track-num*
                 (inside-box-forgiving? (<ra> :get-box track *current-track-num*) X Y)
@@ -4525,7 +4532,8 @@
                         
                         (trackwidth-info
                          (set! resize-mouse-pointer-is-set #t)
-                         (set-mouse-pointer ra:set-horizontal-split-mouse-pointer (<gui> :get-editor-gui)))
+                         (set-mouse-pointer ra:set-horizontal-split-mouse-pointer
+                                            (<gui> :get-editor-gui)))
                         
                         ((and is-in-fx-area velocity-dist-is-shortest)
                          (set-mouse-note *current-note-num* *current-track-num*))
@@ -4540,7 +4548,13 @@
                          #f)))))
          (if (or (not result)
                  (not resize-mouse-pointer-is-set))
-             (cond ((and (> Y (<ra> :get-block-header-y2))
+             (cond ((and last-track-right-border-info
+                          (let ((x2 (<ra> :get-track-x2 (last-track-right-border-info :tracknum))))
+                            (and (>= X (- x2 2))
+                                 (<= X (+ x2 9)))))
+                     (set! resize-mouse-pointer-is-set #t)
+                     (set-mouse-pointer ra:set-horizontal-resize-mouse-pointer (<gui> :get-editor-gui)))
+                    ((and (> Y (<ra> :get-block-header-y2))
                          (< Y (<ra> :get-reltempo-slider-y1))
                          *current-track-num*
                          (or (not (<ra> :pianoroll-visible *current-track-num*))

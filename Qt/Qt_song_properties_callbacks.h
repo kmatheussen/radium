@@ -104,6 +104,7 @@ class song_properties : public RememberGeometryQDialog, public Ui::Song_properti
     mute_plugin_MIDI->setChecked(song->RT_mute_plugin_MIDI_when_muted);
     send_plugin_MIDI_through->setChecked(song->RT_send_plugin_MIDI_through_when_bypassed);
     implicitly_mute_MIDI->setChecked(song->RT_implicitly_mute_plugin_MIDI);
+    send_vst3_pitch_reset->setChecked(song->send_vst3_pitch_reset_when_loading);
     
     embed_samples->setChecked(g_curr_song_contains_embedded_samples);
     embed_seqtrack_samples->setChecked(g_curr_song_contains_embedded_seqtrack_samples);
@@ -370,6 +371,13 @@ public slots:
     }
     
     SP_call_me_after_solo_has_changed();
+  }
+
+  void on_send_vst3_pitch_reset_toggled(bool val){
+    if (_initing==true)
+      return;
+
+    root->song->send_vst3_pitch_reset_when_loading = val;
   }
   
   void on_embed_samples_toggled(bool val){

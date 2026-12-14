@@ -22,6 +22,7 @@ extern LANGSPEC void PATCH_clean_unused_patches(void);
 extern LANGSPEC void PATCH_remove_from_instrument(struct Patch *patch);
 extern LANGSPEC void PATCH_add_to_instrument(struct Patch *patch);
 extern LANGSPEC struct Patch *PATCH_get_from_id(instrument_t id);
+extern LANGSPEC struct Patch *PATCH_get_from_uuid(const char *uuid);
 extern LANGSPEC instrument_t PATCH_get_new_id(void);
 
 extern LANGSPEC int PATCH_get_effect_num(const struct Patch *patch, const char *effect_name, char **error_message);
@@ -50,6 +51,7 @@ extern LANGSPEC void PATCH_set_name(struct Patch *patch, const char *name); // s
 extern LANGSPEC struct Patch *PATCH_create_main_pipe(void);
 extern LANGSPEC struct Patch *PATCH_create_audio(const char *type_name, const char *plugin_name, const char *name, hash_t *state, bool set_as_current, bool is_visible, float x, float y);
 extern LANGSPEC struct Patch *PATCH_create_midi(const char *name);
+extern LANGSPEC struct Patch *PATCH_create_midi_from_state(hash_t *state);
 extern LANGSPEC void PATCH_make_inactive(struct Patch *patch);
 extern LANGSPEC void PATCH_force_make_inactive(struct Patch *patch);
 extern LANGSPEC void PATCH_replace_main_pipe(struct Patch *new_main_pipe);

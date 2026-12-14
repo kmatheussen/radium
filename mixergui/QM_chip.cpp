@@ -452,7 +452,12 @@ static void paint_checkbutton(QPainter *painter, const QString &name, QColor pat
   painter->setBrush(Qt::NoBrush);
     
   {
-    painter->setPen(QPen(text_color, 2));
+    QColor button_text_color = text_color;
+
+    if (is_on && (name=="M" || name=="S" || name=="B"))
+      button_text_color = Qt::black;
+
+    painter->setPen(QPen(button_text_color, 2));
 
     painter->drawText(rect.adjusted(0.5,0,0,0), Qt::AlignCenter, name); // Why do we have to move the rectange 0.5 pixels to the right?
   }
@@ -2320,7 +2325,7 @@ void Chip::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWid
       paint_checkbutton(painter, "S", patchcolor, text_color, Qt::yellow, x1,y1,x2,y2, ATOMIC_GET_RELAXED(plugin->solo_is_on), plugin->is_implicitly_soloed, _hover_item==HoverItem::SOLO_BUTTON);
 
       get_effects_onoff_coordinates(x1,y1,x2,y2);
-      paint_checkbutton(painter, "B", patchcolor, text_color, get_qcolor(ZOOMLINE_TEXT_COLOR_NUM1), x1,y1,x2,y2, !ATOMIC_GET_RELAXED(plugin->effects_are_on), false, _hover_item==HoverItem::BYPASS_BUTTON);
+      paint_checkbutton(painter, "B", patchcolor, text_color, QColor("orange"), x1,y1,x2,y2, !ATOMIC_GET_RELAXED(plugin->effects_are_on), false, _hover_item==HoverItem::BYPASS_BUTTON);
     }
   }
 

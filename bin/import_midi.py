@@ -705,7 +705,11 @@ def get_tracks(filename):
     if not radium.fileExists(filename):
         radium.addMessage("Could not find file \""+path+"\".")
         return False
-    tracks = midi.read_midifile(path)
+    try:
+        tracks = midi.read_midifile(path)
+    except Exception:
+        radium.addMessage("Could not read \""+path+"\" as a standard MIDI file.")
+        return False
     return tracks
 
     
