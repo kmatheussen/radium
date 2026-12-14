@@ -1657,14 +1657,16 @@ protected:
                  && (OS_GFX_main_window_has_focus()
                      // Also open the hamburger popup when the sequencer or mixer runs in its
                      // own window and has keyboard focus.
-                     || (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
-                         && GFX_ActiveWindowHasHamburgerButton()))){
+                     || GFX_ActiveWindowHasHamburgerButton())){
 
         //printf(   " last_key_was_alt: %d. Time now: %f. last time: %f. press: %d. Menu active: %d.  Duration: %f\n", last_released_key_was_lalt, TIME_get_ms(), _time_of_last_alt, is_key_press, GFX_MenuActive(), TIME_get_ms()- _time_of_last_alt);
 
-        if (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false) {
+        if (SETTINGS_read_bool("show_main_menu_bar", DEFAULT_SHOW_MAIN_MENU_BAR)==false
+            || GFX_ActiveNonMainWindowHasHamburgerButton()) {
 
-          // The main menu bar is disabled. Left alt opens the hamburger popup menu instead.
+          // Either the main menu bar is disabled, or the focused window is a non-main window
+          // (sequencer/mixer) with a hamburger button but no menu bar. Left alt opens the
+          // hamburger popup menu for the focused window in both cases.
           last_key_was_lalt = false;
           menu_should_be_active = 0;
           must_return_true = true;
