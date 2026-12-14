@@ -1387,6 +1387,8 @@ static QQueue<Gui*> g_delayed_resized_guis; // ~Gui removes itself from this one
     bool _has_been_closed = false;
     bool _delayed_deletion = false;
     bool _is_releasing_scheme_callbacks = false;
+    bool _close_on_minimize = false;
+    bool _close_on_minimize_pending = false;
 
     radium::Modality _modality = radium::MAY_BE_MODAL; // We need to remember whether modality should be on or not, since modality is a parameter for set_window_parent.
     bool _have_set_size = false;
@@ -1633,7 +1635,37 @@ static QQueue<Gui*> g_delayed_resized_guis; // ~Gui removes itself from this one
         _modality = radium::NOT_MODAL;
     }
 
+	void handleCloseOnMinimize(QEvent *event)
+	{
+		if (event->type() != QEvent::WindowStateChange || !_close_on_minimize)
+			return;
+
+		QWidget *widget = _widget.data();
+		if (widget == NULL || !widget->isWindow())
+			return;
+
+		if (!widget->isMinimized())
+		{
+			_close_on_minimize_pending = false;
+			return;
+		}
+
+		if (_close_on_minimize_pending)
+			return;
+
+		_close_on_minimize_pending = true;
+		QPointer<QWidget> widget_pointer(widget);
+		QTimer::singleShot(0, [widget_pointer]()
+		{
+			QWidget *widget = widget_pointer.data();
+			if (widget != NULL)
+				widget->close();
+		});
+	}
+
     void changeEvent(QEvent *event){
+      handleCloseOnMinimize(event);
+
       if(_widget->isWindow() && _widget->window()!=g_main_window->window()){
         if (_take_keyboard_focus==true){
           if (event->type()==QEvent::ActivationChange){
@@ -6599,6 +6631,46 @@ void gui_setWindowTitle(int64_t guinum, const_char *value, bool name_is_base64){
     gui->_widget->setWindowTitle(value);
 }
 
+void gui_setCloseOnMinimize(int64_t guinum, bool close_on_minimize)
+{
+	Gui *gui = get_gui(guinum);
+	if (gui == NULL)
+		return;
+
+	if (close_on_minimize && !gui->_widget->isWindow()) {
+		handleError("gui_setCloseOnMinimize: Gui #%d is not a window", (int)guinum);
+		return;
+	}
+
+	gui->_close_on_minimize = close_on_minimize;
+	if (!close_on_minimize)
+		gui->_close_on_minimize_pending = false;
+}
+
+void gui_setMinimizeButtonEnabled(int64_t guinum, bool enabled)
+{
+	Gui *gui = get_gui(guinum);
+	if (gui == NULL)
+		return;
+
+	QWidget *widget = gui->_widget;
+	if (!widget->isWindow()) {
+		handleError("gui_setMinimizeButtonEnabled: Gui #%d is not a window", (int)guinum);
+		return;
+	}
+
+	Qt::WindowFlags old_flags = widget->windowFlags();
+	Qt::WindowFlags new_flags = enabled ? (old_flags | Qt::WindowMinimizeButtonHint)
+	                                    : (old_flags & ~Qt::WindowMinimizeButtonHint);
+	if (new_flags == old_flags)
+		return;
+
+	bool was_visible = widget->isVisible();
+	widget->setWindowFlags(new_flags);
+	if (was_visible)
+		widget->show();
+}
+
 void gui_setToolTip(int64_t guinum, const_char *value){
   Gui *gui = get_gui(guinum);
   if (gui==NULL)
@@ -6851,6 +6923,10 @@ void gui_show(int64_t guinum){
     return;
 
   QWidget *w = gui->_widget;
+  gui->_close_on_minimize_pending = false;
+
+  if (w->isMinimized())
+    w->setWindowState(w->windowState() & ~Qt::WindowMinimized);
 
   if (dynamic_cast<Popup*>(w) != NULL) {
     printf("   Showing POPUP\n");
