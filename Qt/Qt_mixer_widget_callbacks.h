@@ -351,6 +351,14 @@ class Mixer_widget : public QWidget, public Ui::Mixer_widget, radium::Timer{
     widen_all_strips->setText("widen-all-strips.svg");
     narrow_all_strips->setText("narrow-all-strips.svg");
 
+    // Unicode arrow glyphs in the Zoom and direction buttons come from a fallback
+    // font with a taller bounding box, making QToolButton::sizeHint() one pixel
+    // taller than the other buttons in the mixer top bar. Pin them to the height
+    // of an ASCII-labeled button so their bottom edges stay aligned.
+    const int top_bar_button_height = ab_settings_button->sizeHint().height();
+    zoomreset_button->setFixedHeight(top_bar_button_height);
+    mixer_direction_menu_button->setFixedHeight(top_bar_button_height);
+
     int icon_button_width = R_MAX(15, fontMetrics().height() * 1.25);
     widen_all_strips->setFixedWidth(icon_button_width);
     narrow_all_strips->setFixedWidth(icon_button_width);
