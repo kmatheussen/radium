@@ -16,6 +16,8 @@
 
 (define *pluginmanager-gui* (<gui> :ui (<ra> :get-path "pluginmanager.ui")))
 (<gui> :set-window-title *pluginmanager-gui* "Plugin Manager")
+;; Treat minimizing as closing, using the normal close callback below.
+(<gui> :set-close-on-minimize *pluginmanager-gui* #t)
 
 ;;(<gui> :ui (<ra> :append-paths (<ra> :get-program-path) "pluginmanager.ui"))
 
@@ -90,6 +92,10 @@
   (set! *pmg-instrconf* instrconf)
   (set! *pmg-callback* callback)
   (<gui> :set-parent *pluginmanager-gui* (instrconf :parentgui))
+  ;; Ask the window manager to remove the minimize button. This has to be
+  ;; repeated after set-parent because changing the parent resets window flags.
+  ;; Some window managers may ignore this request.
+  (<gui> :set-minimize-button-enabled *pluginmanager-gui* #f)
   (if callback
       (<gui> :set-enabled *pmg-add-button* #t)
       (<gui> :set-enabled *pmg-add-button* #f))
