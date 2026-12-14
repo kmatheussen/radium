@@ -1,3 +1,57 @@
+Changes 8.4.61 -> 8.5.60:
+* Blocklist: Add "Duplicate" entry to the popup menu.
+* GUI: Ensure a popup menu entry is not select if clicking
+  the popup menu. Before this, the last visited entry was
+  selected instead.
+* Mixer: Fix right-clicking not opening the popup menu if also
+  moving the pointer a little bit.
+* Plugin manager: Ask OS/WM not to show the minimize buttons.
+* Plugin manager: If clicking on the minimize button, then close
+  the window instead of minimizing it. This fixes plugin manager
+  apparently mysteriously stopping to work, at least if minimizing
+  by accident.
+* Mac: Fix Plugin Manager window opening up behind the mixer
+  window if the mixer window is set to be a child of the main
+  window.
+* Progress: Enforce black text in the progress window also when
+  the OS is set to use dark mode.
+* Mixer: Minor gfx adjustment to the zoom and rotate buttons.
+* Editor: Fix temporary GFX garbage after moving mixer into its
+  own window, and possibly other situations.
+* Gui: Fix left-alt not opening the hamburger menu in the mixer
+  window and the sequencer window when main menus are enabled.
+* Mixer: Fix text-flicker in the mixer strip for the current
+  instrument when switching current instrument.
+* Gui: Fix hard-to-see (especially on 60hz screens) widget-
+  flicker when changing current instrument.
+* Editor: Make it easier to change width of last track.
+* Editor: Finally implement the rest of "Load Block".
+* Instruments: Remove that arrow above the "Mixer strip enabled"
+  checkbox since audio/etc doesn't flow from the "Outputs/etc."
+  section to the "Mixer strip" section.
+* Import MIDI: Give clean error message if program wasn't able to
+  read the file as a standard MIDI file.
+* Instrument: Fix keyboard focus not always given back to the LLM
+  prompts after query is finished. Similar problems in other
+  parts of the program might have been fixed as well.
+* Instrument: Make "synth_bass.wav" the default sample for the
+  sample player instrument instead of "016.WAV". "synth_bass.wav"
+  is actually just a copy of 016.WAV though, but adjusted to play
+  correct pitch.
+* MIDI: Fix crash when a MIDI port receives a sysex message.
+* VST3: Send pitch reset when loading. Can be turned off in song
+  preferences. Old songs keeps old behavior.
+* Gui: Use black text on Mute/Solo/Bypass buttons when they are
+  selected. Also increase saturation and brightness.
+* Instruments: Add "/new", "/providers", "/models", "/thinking",
+  and "/variants" commands to the prompts.
+* Preferences: LLM tab to configrue providers.
+* Instruments: LLM prompt to adjust parameters, add/remove
+  plugins, etc.
+* API: gui_setCloseOnMinimize, gui_setMinimizeButtonEnabled.
+
+
+
 Changes 8.4.58 -> 8.4.61:
 * Menus: Fix not being able to change keybinding for
   "Toggle Full Screen".
