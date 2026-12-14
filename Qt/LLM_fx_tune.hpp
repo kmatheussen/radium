@@ -76,8 +76,13 @@ enum FxInstrumentParamFormat
 };
 
 // A visible control belonging to the instrument plugin itself. Controls with
-// a native range/unit exposed by the plugin use native values; controls
-// without that optional metadata fall back to normalized 0..1 values.
+// a natural range/unit exposed by the plugin (or a native range whose values
+// are already in user-facing units) use natural values; controls without that
+// optional metadata fall back to normalized 0..1 values.
+//
+// The natural value is always in the unit the plugin displays (notes, cents,
+// ms, Hz, %) and maps linearly onto the normalized 0..1 position. The
+// internal native value is deliberately not exposed to the model.
 struct FxInstrumentParamState
 {
 	int effect_num = -1;
@@ -88,6 +93,13 @@ struct FxInstrumentParamState
 	QString description;
 	QString current_display;
 	float current_scaled = 0.0f;
+	// Natural range reported by the plugin, in displayed/user-facing units.
+	bool has_natural_range = false;
+	float min_natural = 0.0f;
+	float max_natural = 0.0f;
+	float current_natural = 0.0f;
+	// Native range reported by plugins whose native values are already the
+	// user-facing unit. Kept separate so apply can use EFFECT_FORMAT_NATIVE.
 	bool has_native_range = false;
 	float min_native = 0.0f;
 	float max_native = 0.0f;
@@ -95,14 +107,52 @@ struct FxInstrumentParamState
 	QString unit;
 	FxInstrumentParamFormat format = FX_INSTRUMENT_PARAM_UNKNOWN;
 	// True when the host falls back to the normalized 0..1 range only because
-	// the plugin did not report a native range. The real musical range is
-	// unknown then ("Bass: 200" may be the loudest setting of a -60..+12 dB
-	// gain), so the control's display text must not be scaled linearly.
+	// the plugin reported neither a natural nor a native range. The real
+	// musical range is unknown then ("Bass: 200" may be the loudest setting of
+	// a -60..+12 dB gain), so the control's display text must not be scaled
+	// linearly.
 	bool is_clamped = false;
 	// True when the control already has a modulator (read by the host), so the
 	// model knows to use "replace"/"remove" instead of "add".
 	bool has_modulator = false;
 };
+
+static inline bool fx_instrument_param_has_range(const FxInstrumentParamState &param)
+{
+	return param.has_natural_range || param.has_native_range;
+}
+
+static inline float fx_instrument_param_range_min(const FxInstrumentParamState &param)
+{
+	return param.has_natural_range ? param.min_natural : param.min_native;
+}
+
+static inline float fx_instrument_param_range_max(const FxInstrumentParamState &param)
+{
+	return param.has_natural_range ? param.max_natural : param.max_native;
+}
+
+static inline float fx_instrument_param_range_current(const FxInstrumentParamState &param)
+{
+	return param.has_natural_range ? param.current_natural : param.current_native;
+}
+
+static inline float fx_instrument_param_natural_to_scaled(const FxInstrumentParamState &param, double value)
+{
+	const double min_value = fx_instrument_param_range_min(param);
+	const double max_value = fx_instrument_param_range_max(param);
+	if (!(max_value > min_value))
+		return param.current_scaled;
+	const double scaled = (value - min_value) / (max_value - min_value);
+	return (float)std::min(1.0, std::max(0.0, scaled));
+}
+
+// 7 significant digits avoids the "-6.9899998" float artefact for -6.99 while
+// keeping enough precision for values such as 1200 or 0.005.
+static inline QString fx_format_natural_number(float value)
+{
+	return QString::number(value, 'g', 7);
+}
 
 // What the instrument currently sounds like, measured from its own output.
 // Coarse and cheap: ~10 bands plus peak/RMS/crest. Only present when the
@@ -287,6 +337,15 @@ struct FxModulation
 	int tempo_denominator = -1;
 	float min_scaled = -1.0f;   // lower bound, scaled 0..1; -1 = not provided
 	float max_scaled = -1.0f;   // upper bound, scaled 0..1; -1 = not provided
+	// When the target is a current-instrument control with a natural range,
+	// the reply's min/max are in that control's natural unit. These copies are
+	// kept for the status summary; apply still uses min_scaled/max_scaled.
+	bool bounds_are_natural = false;
+	bool has_min_natural = false;
+	bool has_max_natural = false;
+	float min_natural = 0.0f;
+	float max_natural = 0.0f;
+	QString natural_unit;
 };
 
 // Modulator type name -> Modulator plugin type index (see
@@ -362,7 +421,13 @@ static inline QString fx_summarize_modulations(const QVector<FxModulation> &modu
 			settings.append(fx_modulator_type_name(fx_modulator_type_index(modulation.type) >= 0 ? fx_modulator_type_index(modulation.type) : 0));
 		if (modulation.tempo_numerator > 0 || modulation.tempo_denominator > 0)
 			settings.append(QString("%1/%2 speed").arg(modulation.tempo_numerator > 0 ? modulation.tempo_numerator : 1).arg(modulation.tempo_denominator > 0 ? modulation.tempo_denominator : 2));
-		if (modulation.min_scaled >= 0.0f || modulation.max_scaled >= 0.0f)
+		if (modulation.bounds_are_natural && modulation.has_min_natural && modulation.has_max_natural){
+			QString bounds = QString("%1 to %2").arg(QString::number(modulation.min_natural, 'g', 8),
+			                                         QString::number(modulation.max_natural, 'g', 8));
+			if (!modulation.natural_unit.isEmpty())
+				bounds += " " + modulation.natural_unit;
+			settings.append(bounds);
+		}else if (modulation.min_scaled >= 0.0f || modulation.max_scaled >= 0.0f)
 			settings.append(QString("%1-%2%").arg((int)qRound((modulation.min_scaled >= 0.0f ? modulation.min_scaled : 0.0f) * 100)).arg((int)qRound((modulation.max_scaled >= 0.0f ? modulation.max_scaled : 1.0f) * 100)));
 
 		const QString what = (modulation.action == FxModulation::ADD)
@@ -467,7 +532,7 @@ static inline QVector<FxParam> fx_catalog(void)
 		// lists the seven voices as one "Voice N" entry.
 		add_param(onoff_name, "", 0, 1, true, false, "",
 		          "1 = this voice is heard. Voice 1 is the original note: never turn it off to achieve something, that silences the instrument completely.");
-		add_param("System Transpose Voice " + v, "semitones", -99, 99, false, false, onoff_name, "Transpose in semitones (12 = one octave up).");
+		add_param("System Transpose Voice " + v, "semitones", -99, 99, false, false, onoff_name, "Absolute transpose offset from the original played note in semitones (12 = one octave up, 7 = a fifth above; not relative to another voice).");
 		add_param("System Volume Voice " + v, "dB", -35, 35, false, true, onoff_name, "Volume in dB.");
 		add_param("System Start Voice " + v, "ms", 0, 1000, false, false, onoff_name, "Delay before this voice starts playing (0 = immediate).");
 		add_param("System Length Voice " + v, "ms", 0, 1000, false, false, onoff_name, "Duration override (0 = use the note's own duration).");
@@ -712,7 +777,7 @@ static inline QString build_fx_system_prompt_intro(void)
 	  "\"create_faust\":\"<short description of the effect to create, or empty>\", "
 	  "\"create_faust_name\":\"<short instrument name, e.g. Autotune, or empty>\", "
 	  "\"switch_to\":\"<exact audio instrument name to make current, or empty>\", "
-	  "\"ask\":\"<one short question to the user, only when you cannot tell what to change, or empty>\", "
+	  "\"ask\":\"<one short question to the user, only when you cannot tell what to change; leave all actions and explanation empty when set, or empty>\", "
 	  "\"answer\":\"<an answer of at most 200 characters to a question the user asked, or empty>\", "
 	  "\"explanation\":\"<one or two sentences>\"}\n");
 }
@@ -726,14 +791,25 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "\n\nRules:\n"
 	  "1) Use only names from the provided lists, copied exactly. System-effect names go in \"changes\"; current instrument "
 	  "visible instrument-control names (or their exact control name in brackets) go in \"instrument_changes\".\n"
-	  "2) Values in \"changes\" are absolute in the native unit shown. For \"instrument_changes\", use native values and "
-	  "the unit shown whenever the control lists a native range; otherwise use normalized positions from 0 to 1. Respect "
-	  "the listed range. On/off controls use 0 or 1. For integer controls, return an integer native value when available. "
+	  "2) Values in \"changes\" are absolute in the unit shown. For \"instrument_changes\", use natural values in the "
+	  "unit shown whenever the control lists a range; otherwise use normalized positions from 0 to 1. Respect "
+	  "the listed range. On/off controls use 0 or 1. For integer controls, return an integer value when available. "
 	  "If only normalized values are available, preserve enough decimals to produce the requested integer; never round "
 	  "normalized values to three decimals (for example, 922 on a 0..1200 range is 0.768333, not 0.768).\n"
 	  "3) For system On/Off effects use 0 or 1. Set the matching system On/Off effect to 1 when you change a system effect that has one "
-	  "(EQ bands, filters, compressor, pan, width, and each note duplicator voice). Pitch changes need "
-	  "'System Pitch type' set to 3 (All channels); it is 0 (Disabled) by default.\n"
+	  "(EQ bands, filters, compressor, pan, width, and each note duplicator voice). Pitch changes: to transpose the whole "
+	  "instrument/patch up or down by any number of semitones or octaves, set 'System Transpose Voice 1' in semitones "
+	  "(range -99 to 99; 12 = one octave up, -24 = two octaves down). Voice 1 is the original note and is already on; "
+	  "changing it auto-enables it. Every voice's 'System Transpose Voice N' is an absolute offset from the original "
+	  "played note, not cumulative and not relative to another voice. For example, with Voice 1 at -24 semitones (two "
+	  "octaves down), Voice 2 a fifth above the ORIGINAL note is +7 semitones (a fifth = 7 semitones, an octave = 12), "
+	  "not -17, -12 or -18. Only add or subtract Voice 1's transpose when the user explicitly asks for a pitch relative "
+	  "to the already-transposed voice. 'System Pitch' is only an output pitch shifter limited to -12..12 semitones and "
+	  "requires 'System Pitch type' set to 3 (All channels); it is 0 (Disabled) by default. Use 'System Pitch' only "
+	  "when the requested shift fits within one octave or the user explicitly asks for a pitch shift/System Pitch. Do "
+	  "not use a limited instrument control such as Sample Player 'Note adjustment' (range -6.99 to 6.99 notes) or "
+	  "'Finetune' (range -100 to 100 cents) for a larger transposition; never clamp it to its minimum and claim the "
+	  "requested amount was reached.\n"
 	  "4) List only the controls you want to change (at most 8 total across both change arrays; the matching On/Off switch that "
 	  "rule 3 tells you to set for a changed effect does not count toward that limit). Prefer musical, moderate moves; avoid extreme "
 	  "boosts or cuts unless the request explicitly asks for something drastic. Leave a control alone when it is already right: "
@@ -814,10 +890,17 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "\"effect\". Controls that already have a modulator are marked [modulated]. action: \"add\" (default; only "
 	  "when the target has no modulator), \"replace\" (change the settings of an existing modulator) or \"remove\". "
 	  "type (default sine): sine, triangle, square, saw, inverted saw or random. tempo_numerator/tempo_denominator "
-	  "is the LFO rate in cycles per beat (default 1/2; slow = 1/4 to 1/8, fast = 1/1 to 4/1). min and max are the "
-	  "lower/upper scaled bounds 0..1 (default 0..1; narrow them, e.g. 0.4..0.6, for a subtle effect; min > max "
-	  "inverts the LFO). Only continuous/integer controls can be modulated, not On/Off or choice/radio controls. "
-	  "Use at most 2 modulator actions per reply. (A modulator added to 'System Pitch' also switches on the pitch "
+	  "is the LFO rate in cycles per beat (default 1/2; slow = 1/4 to 1/8, fast = 1/1 to 4/1; at 120 BPM 1/2 = one "
+	  "cycle per 2 beats = 1 Hz, 1/1 = 2 Hz, 2/1 = 4 Hz; the default 1/2 is not slow). min and max are the "
+	  "lower/upper bounds in the same natural unit listed for a current-instrument control (for example -1 to 1 notes); "
+	  "for system effects, inserted plugins, and controls without a listed range, they are scaled bounds 0..1. Default "
+	  "is the full range; narrow them for a subtle effect (e.g. 0.4..0.6 when the bounds are scaled, or -1..1 notes for "
+	  "a pitch control); min > max inverts the LFO. Only continuous/integer controls can be modulated, not On/Off or choice/radio controls. "
+	  "A control marked [modulated] is continuously overwritten by its LFO, so changing its base value has no effect "
+	  "while the modulator stays connected. If the user asks for a fixed value on a modulated control, remove its "
+	  "modulator (or replace it if they want new bounds/rate) in the same reply; if setting another control for a "
+	  "fixed transpose/effect still leaves an existing modulation moving the sound against the request, remove that "
+	  "modulator as well. Use at most 2 modulator actions per reply. (A modulator added to 'System Pitch' also switches on the pitch "
 	  "shifter automatically.) A plugin added in this same reply has no controls listed yet: insert it and ask the "
 	  "user to repeat the modulation request in the next turn.\n"
 	  "11) Effect plugins: \"add_plugins\" inserts an external effect plugin directly after this instrument in the "
@@ -900,7 +983,10 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "If the peak is above 0 dB the output is clipping: lowering the level comes first, before any tone change. "
 	  "Before a change that raises the level, keep the true peak below 0 dB afterwards: a boost of N dB needs N dB of "
 	  "headroom, and it is more than that in practice when a shelf or low boost meets the band where the material has most "
-	  "of its energy and the compressor pushes the result up again. For a vague 'more'/'louder' request, prefer a tone or "
+	  "of its energy and the compressor pushes the result up again. Adding or enabling a note duplicator voice raises the "
+	  "level: choose its 'System Volume Voice N' low enough (and/or lower 'System Volume') that the combined true peak "
+	  "stays below 0 dB, and if the measurements already report clipping, lower the level in the same reply. "
+	  "For a vague 'more'/'louder' request, prefer a tone or "
 	  "dynamics change over raising the output level at all. "
 	  "For volume requests ('louder', 'quieter', 'keep the same volume as before'): use the 'at its loudest, 400 ms' loudness "
 	  "figure (LUFS). It describes the sound itself; the window average is pulled down when the window happens to contain "
@@ -921,6 +1007,15 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "The current values are listed in the user message, and they are the truth. If this conversation says you changed "
 	  "a value but that list still shows the old value, the user undid the change: never assume a previous change is "
 	  "still active, and always give an absolute value when you change something.\n"
+	  "Clarifying questions: never combine a non-empty \"ask\" with any action. When \"ask\" is set, leave \"changes\", "
+	  "\"instrument_changes\", \"modulators\", \"add_plugins\", \"remove_plugins\", \"create_faust\", \"create_faust_name\" "
+	  "and \"switch_to\" empty, and leave \"explanation\" empty. If you can make a confident change, make it and leave "
+	  "\"ask\" empty; if you need to ask, propose no changes at all. The host ignores proposed actions when \"ask\" is set.\n"
+	  "Answering a question: when your previous reply ended with an \"ask\" question and the user's next message is a "
+	  "plausible answer to it, treat that message as the answer and continue the task that led to the question. Do not "
+	  "reinterpret the answer as a new, unrelated request. Use sensible defaults for any part of the question the answer "
+	  "did not cover, or ask again only about what is still missing. For example, if you asked which control to "
+	  "modulate, a short control name such as \"Note adjustment\" means: modulate that control.\n"
 	  "Corrections: a user message that says the last reply was wrong or was not what they meant ('I meant ...', 'no, "
 	  "not that', 'that's not what I asked', 'undo that') is a correction. For a correction, first revert the changes "
 	  "listed under 'Applied in that turn' in the previous user message by setting those controls back to their old "
@@ -930,7 +1025,10 @@ static inline QString build_fx_system_prompt_rules(void)
 	  "Repeated complaints: a user message that reports the same problem again ('still there', 'it's still there', 'didn't "
 	  "help', 'not sure') means your last change did not address the cause; do not keep guessing one new control per turn. "
 	  "Read what the earlier attempts already changed (the 'Applied in that turn' lines), rule those causes out, and change "
-	  "the one plausible cause that is left. If you cannot name the cause, set \"ask\" to one question that narrows it down "
+	  "the one plausible cause that is left. If the value you propose is already the current value, you are not changing "
+	  "anything: re-check your arithmetic and the unit/reference point (for example whether a transpose is relative to "
+	  "the original note or another voice), then change to the corrected value or ask; never repeat the same explanation. "
+	  "If you cannot name the cause, set \"ask\" to one question that narrows it down "
 	  "(when it happens, on which notes, before or after the attack) instead of changing something unrelated. When the way "
 	  "to remove a symptom is to switch off a feature the user asked for earlier (a granulator, a loop, a voice), say so in "
 	  "the explanation and switch it back on - or ask - once the symptom is gone.");
@@ -1478,14 +1576,23 @@ static inline bool fx_controls_are_homogeneous(const QVector<const FxInstrumentP
 	if (first->format != FX_INSTRUMENT_PARAM_FLOAT)
 		return false; // on/off, choice and integer controls need their own line
 
+	const bool first_has_range = fx_instrument_param_has_range(*first);
 	for (const FxInstrumentParamState *param : params)
 	{
 		if (param->format != first->format)
 			return false;
 		if (param->is_clamped != first->is_clamped)
 			return false;
-		if (param->has_native_range != first->has_native_range)
+		if (fx_instrument_param_has_range(*param) != first_has_range)
 			return false;
+		if (first_has_range){
+			if (param->has_natural_range != first->has_natural_range)
+				return false;
+			if (std::fabs(fx_instrument_param_range_min(*param) - fx_instrument_param_range_min(*first)) > 0.000001f)
+				return false;
+			if (std::fabs(fx_instrument_param_range_max(*param) - fx_instrument_param_range_max(*first)) > 0.000001f)
+				return false;
+		}
 		if (param->unit != first->unit)
 			return false;
 	}
@@ -1502,11 +1609,12 @@ static inline QString fx_compact_control_line(const FxInstrumentParamState &para
 	if (!param.display_name.isEmpty() && param.display_name != param.name)
 		ret += " [control name: " + param.name + "]";
 
-	if (param.has_native_range){
-		ret += " = " + QString::number(param.current_native, 'g', 8);
+	if (fx_instrument_param_has_range(param)){
+		const float current_natural = fx_instrument_param_range_current(param);
+		ret += " = " + fx_format_natural_number(current_natural);
 		if (!param.unit.isEmpty())
 			ret += " " + param.unit;
-		if (!param.current_display.isEmpty() && param.current_display != QString::number(param.current_native, 'g', 8))
+		if (!param.current_display.isEmpty() && param.current_display != fx_format_natural_number(current_natural))
 			ret += " (displayed " + param.current_display + ")";
 	}else{
 		ret += " = " + QString::number(param.current_scaled, 'f', 3);
@@ -1931,10 +2039,17 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 		if (compact_values){
 			const FxInstrumentParamState *first = visible_params.at(0);
 			ret += "Every control below is continuous; ";
-			if (first->has_native_range)
-				ret += QString("value = native value, unit %1").arg(first->unit.isEmpty() ? QString("none") : first->unit);
-			else
+			if (fx_instrument_param_has_range(*first)){
+				ret += "value = natural value";
+				if (!first->unit.isEmpty())
+					ret += QString(", unit %1").arg(first->unit);
+				ret += QString(", range %1 to %2").arg(fx_format_natural_number(fx_instrument_param_range_min(*first)),
+				                                        fx_format_natural_number(fx_instrument_param_range_max(*first)));
+				if (!first->unit.isEmpty())
+					ret += " " + first->unit;
+			}else{
 				ret += "value = position 0 to 1 (the plugin reports no range)";
+			}
 			ret += ", then the plugin's own display in parentheses.\n";
 		}
 
@@ -1977,14 +2092,13 @@ static inline QString build_fx_user_message(const QVector<FxParamState> &states,
 				ret += "\n";
 				continue;
 			}
-			if (param->has_native_range){
-				ret += "; native range " + QString::number(param->min_native, 'g', 8) + " to " + QString::number(param->max_native, 'g', 8);
+			if (fx_instrument_param_has_range(*param)){
+				ret += "; range " + fx_format_natural_number(fx_instrument_param_range_min(*param)) + " to " + fx_format_natural_number(fx_instrument_param_range_max(*param));
 				if (!param->unit.isEmpty())
 					ret += " " + param->unit;
-				ret += "; current native " + QString::number(param->current_native, 'g', 8);
+				ret += "; current " + fx_format_natural_number(fx_instrument_param_range_current(*param));
 				if (!param->unit.isEmpty())
 					ret += " " + param->unit;
-				ret += "; normalized " + QString::number(param->current_scaled, 'f', 6);
 			}else{
 				ret += "; normalized range 0 to 1; current " + QString::number(param->current_scaled, 'f', 6);
 			}
@@ -2973,15 +3087,44 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 					modulation.type = type;
 			}
 
+			const bool natural_bounds = instrument_param != NULL
+			                         && is_instrument_control
+			                         && target_instrument_name.isEmpty()
+			                         && fx_instrument_param_has_range(*instrument_param);
+			if (natural_bounds){
+				modulation.bounds_are_natural = true;
+				modulation.natural_unit = instrument_param->unit;
+			}
+
 			double number = 0.0;
 			if (read_optional_double(modulator_object, "tempo_numerator", &number))
 				modulation.tempo_numerator = std::min(32, std::max(1, qRound(number)));
 			if (read_optional_double(modulator_object, "tempo_denominator", &number))
 				modulation.tempo_denominator = std::min(32, std::max(1, qRound(number)));
-			if (read_optional_double(modulator_object, "min", &number))
-				modulation.min_scaled = std::min(1.0f, std::max(0.0f, (float)number));
-			if (read_optional_double(modulator_object, "max", &number))
-				modulation.max_scaled = std::min(1.0f, std::max(0.0f, (float)number));
+			if (read_optional_double(modulator_object, "min", &number)){
+				if (natural_bounds){
+					const double min_value = fx_instrument_param_range_min(*instrument_param);
+					const double max_value = fx_instrument_param_range_max(*instrument_param);
+					const double clamped = std::min(max_value, std::max(min_value, number));
+					modulation.has_min_natural = true;
+					modulation.min_natural = (float)clamped;
+					modulation.min_scaled = fx_instrument_param_natural_to_scaled(*instrument_param, clamped);
+				}else{
+					modulation.min_scaled = std::min(1.0f, std::max(0.0f, (float)number));
+				}
+			}
+			if (read_optional_double(modulator_object, "max", &number)){
+				if (natural_bounds){
+					const double min_value = fx_instrument_param_range_min(*instrument_param);
+					const double max_value = fx_instrument_param_range_max(*instrument_param);
+					const double clamped = std::min(max_value, std::max(min_value, number));
+					modulation.has_max_natural = true;
+					modulation.max_natural = (float)clamped;
+					modulation.max_scaled = fx_instrument_param_natural_to_scaled(*instrument_param, clamped);
+				}else{
+					modulation.max_scaled = std::min(1.0f, std::max(0.0f, (float)number));
+				}
+			}
 		}
 
 		result.modulations.append(modulation);
@@ -3048,25 +3191,46 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		                   ? (value_json.toBool() ? 1.0 : 0.0)
 		                   : value_json.toDouble();
 
-		if (param->has_native_range)
+		const bool has_range = fx_instrument_param_has_range(*param);
+		const bool apply_native = param->has_native_range && !param->has_natural_range;
+		float value_scaled = 0.0f;
+
+		if (has_range)
 		{
+			const float range_min = fx_instrument_param_range_min(*param);
+			const float range_max = fx_instrument_param_range_max(*param);
+			const float current_range = fx_instrument_param_range_current(*param);
+			// Float ranges stored by the plugin (for example -6.99f) are slightly
+			// different from the exact decimal double parsed from JSON (-6.99).
+			// Compare with a small tolerance so an exact endpoint does not trigger
+			// a bogus "clamped from -6.99 to -6.99" warning.
+			const double range_epsilon = std::max(1e-6, 1e-6 * (std::fabs((double)range_min) + std::fabs((double)range_max)));
+
 			if (param->format == FX_INSTRUMENT_PARAM_BOOL)
-				new_value = new_value >= 0.5 ? param->max_native : param->min_native;
+				new_value = new_value >= 0.5 ? range_max : range_min;
 			else if (param->format == FX_INSTRUMENT_PARAM_INT)
 				new_value = qRound(new_value);
 
-			if (new_value < param->min_native)
+			if (new_value < range_min - range_epsilon)
 			{
-				result.warnings.append(QString("Clamped instrument control '%1' from %2 to its minimum %3.").arg(param->name).arg(new_value).arg(param->min_native));
-				new_value = param->min_native;
+				result.warnings.append(QString("Clamped instrument control '%1' from %2 to its minimum %3.").arg(param->name).arg(new_value).arg(range_min));
+				new_value = range_min;
+			}else if (new_value < range_min){
+				new_value = range_min;
 			}
-			if (new_value > param->max_native)
+			if (new_value > range_max + range_epsilon)
 			{
-				result.warnings.append(QString("Clamped instrument control '%1' from %2 to its maximum %3.").arg(param->name).arg(new_value).arg(param->max_native));
-				new_value = param->max_native;
+				result.warnings.append(QString("Clamped instrument control '%1' from %2 to its maximum %3.").arg(param->name).arg(new_value).arg(range_max));
+				new_value = range_max;
+			}else if (new_value > range_max){
+				new_value = range_max;
 			}
-			if (std::fabs(new_value - param->current_native) < 0.000001)
+			if (std::fabs(new_value - current_range) < 0.000001)
 				continue;
+
+			value_scaled = apply_native
+			             ? (float)((new_value - range_min) / (range_max - range_min))
+			             : fx_instrument_param_natural_to_scaled(*param, new_value);
 		}
 		else
 		{
@@ -3085,6 +3249,8 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 			}
 			if (std::fabs(new_value - param->current_scaled) < 0.0001)
 				continue;
+
+			value_scaled = (float)new_value;
 		}
 
 		FxInstrumentChange change;
@@ -3096,10 +3262,8 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		change.name = param->name;
 		change.display_name = param->display_name;
 		change.old_value_scaled = param->current_scaled;
-		change.value_scaled = param->has_native_range
-		                    ? (float)((new_value - param->min_native) / (param->max_native - param->min_native))
-		                    : (float)new_value;
-		change.value_is_native = param->has_native_range;
+		change.value_scaled = value_scaled;
+		change.value_is_native = apply_native;
 		change.old_value_native = param->current_native;
 		change.value_native = (float)new_value;
 		change.unit = param->unit;
@@ -3110,10 +3274,11 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		// text cannot be interpolated, only read. Whatever stays unfilled here
 		// is summarized as a normalized position.
 		change.old_display = fx_parameter_display(param);
-		if (!param->has_native_range && !param->is_clamped && !param->current_display.isEmpty())
+		if (!fx_instrument_param_has_range(*param) && !param->is_clamped && !param->current_display.isEmpty())
 		{
-			// new_value is native for a native-range control and the scaled
-			// value otherwise; only the latter is evaluated here.
+			// new_value is the normalized value here. Ranged controls read the
+			// new text back from the plugin after applying, so nonlinear
+			// natural scales are always shown correctly.
 			const QString new_display = fx_interpolate_display(change.old_display, param->current_scaled, (float)new_value);
 			if (!new_display.isEmpty() && new_display != change.old_display)
 				change.new_display = new_display;
@@ -3127,6 +3292,31 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 
 	for (const QString &key : instrument_change_order)
 		result.instrument_changes.append(resolved_instrument_changes.value(key));
+
+	// A clarifying question must never be applied together with an action.
+	// The log's "Modulate!" reply both added a Finetune modulator and asked
+	// which control to modulate; applying the guess made the user undo an
+	// unrequested change. If a reply asks a question, keep only the question
+	// and answer fields and discard every proposed action.
+	if (!result.ask.isEmpty()
+	    && (!result.changes.isEmpty()
+	        || !result.instrument_changes.isEmpty()
+	        || !result.modulations.isEmpty()
+	        || !result.plugins.isEmpty()
+	        || !result.removed_plugins.isEmpty()
+	        || !result.create_faust.isEmpty()
+	        || !result.create_faust_name.isEmpty()
+	        || !result.switch_to.isEmpty())){
+		result.warnings.append("Ignored the proposed actions because the reply asked a clarifying question.");
+		result.changes.clear();
+		result.instrument_changes.clear();
+		result.modulations.clear();
+		result.plugins.clear();
+		result.removed_plugins.clear();
+		result.create_faust.clear();
+		result.create_faust_name.clear();
+		result.switch_to.clear();
+	}
 
 	result.ok = true;
 	return result;
@@ -3522,7 +3712,19 @@ public:
 
 	void clear_history(void)
 	{
+		if (_cancel)
+		  *_cancel = true;
+		_cancel.reset();
+		_session_epoch++;
 		_history = QJsonArray();
+		_last_created_instrument.clear();
+		_request.clear();
+		_applied_summary.clear();
+		_repair_attempted = false;
+		_repair_error.clear();
+		_busy = false;
+		if (_host.set_busy)
+		  _host.set_busy(false);
 	}
 
 	// Records that a new audio instrument was actually created, so a
@@ -3602,11 +3804,14 @@ private:
 		const std::shared_ptr<std::atomic_bool> alive = _alive;
 		_cancel = std::make_shared<std::atomic_bool>(false);
 		const std::shared_ptr<std::atomic_bool> cancel = _cancel;
+		const int epoch = _session_epoch;
 
 		send_chat(config, _system_message, user_message,
-		          [this, alive, is_repair](bool ok, QString result_or_error)
+		          [this, alive, is_repair, epoch](bool ok, QString result_or_error)
 		          {
 			          if (!*alive)
+				          return;
+			          if (_session_epoch != epoch)
 				          return;
 
 			          _busy = false;
@@ -3874,6 +4079,7 @@ private:
 	bool _busy = false;
 	bool _repair_attempted = false;
 	QString _repair_error; // why the first reply could not be parsed
+	int _session_epoch = 0;
 };
 
 } // namespace llm

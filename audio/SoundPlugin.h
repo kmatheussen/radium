@@ -421,6 +421,15 @@ typedef struct SoundPluginType{
   // Called from the main thread, without the player lock.
   bool (*get_effect_native_range)(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, char *unit, int unit_buffer_size);
 
+  // Optional machine-readable natural (user-facing) range for LLM/UI clients.
+  // The values are in the unit the plugin displays (notes, cents, ms, Hz, %),
+  // and map linearly onto the normalized 0..1 effect value. Return true only
+  // when min, max and current are finite and meaningful; unit may be empty for
+  // a dimensionless control. Called from the main thread, without the player
+  // lock. Unlike get_effect_native_range, this can be used when the plugin's
+  // internal native value differs from the displayed value.
+  bool (*get_effect_natural_range)(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size);
+
   // Optional unit text for one effect ("ms", "%", "dB", ...), when the plugin
   // knows it even though it does not report a native range. Used by the LLM
   // effect tuner so a control value is never described as a bare 0..1 position

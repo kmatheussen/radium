@@ -51,6 +51,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_MyQCheckBox.h"
 
 #include "LLM_fx_tune.hpp"
+#include "LLM_prompt_command_menus.hpp"
+#include "LLM_prompt_commands.hpp"
 #include "LLM_prompt_history.hpp"
 #include "LLM_settings_dialog.hpp"
 
@@ -190,10 +192,7 @@ public:
 
 			menu->addAction("New", this, [this]()
 			{
-				_session.clear_history();
-				_transcript->clear();
-				_last_llm_status.clear();
-				set_status("Cleared the conversation.");
+				start_new_session();
 			});
 			menu->addAction("LLM Settings", this, [this]()
 			{
@@ -503,11 +502,89 @@ private:
 		set_status(description);
 	}
 
+	void start_new_session(void)
+	{
+		if (_confirmation_pending)
+		{
+			_confirmation_pending = false;
+			_confirmation_callback = nullptr;
+		}
+		_session.clear_history();
+		_transcript->clear();
+		_prompt_edit->clear();
+		_prompt_history_index = -1;
+		_last_llm_status.clear();
+		update_controls();
+		set_status("New session.");
+		focus_prompt_if_visible();
+	}
+
 	void submit_prompt(void)
 	{
 		const QString prompt = _prompt_edit->text().trimmed();
 		if (prompt.isEmpty() || _session.is_busy())
 			return;
+
+		const radium::llm::LLMPromptCommandParseResult command = radium::llm::parse_llm_prompt_command(prompt);
+		if (command.kind == radium::llm::LLMPromptCommandParseResult::SHOW_HELP)
+		{
+			append_terminal_text(command.help_text, _status_format);
+			return;
+		}
+		if (command.kind == radium::llm::LLMPromptCommandParseResult::EXECUTE_COMMAND)
+		{
+			if (command.command == "/new")
+			{
+				start_new_session();
+				return;
+			}
+			if (command.command == "/models")
+			{
+				_prompt_edit->clear();
+				_prompt_history_index = -1;
+				radium::llm::llm_show_models_menu(
+					_prompt_edit,
+					radium::llm::LLMTask::FxTune,
+					[this](const QString &text){ set_status(text); },
+					[this](const QString &model)
+					{
+						_last_llm_status.clear();
+						set_status("Model: " + model);
+					});
+				return;
+			}
+			if (command.command == "/providers")
+			{
+				_prompt_edit->clear();
+				_prompt_history_index = -1;
+				radium::llm::llm_show_providers_menu(
+					_prompt_edit,
+					radium::llm::LLMTask::FxTune,
+					[this](const QString &provider)
+					{
+						if (!provider.isEmpty())
+						{
+							_last_llm_status.clear();
+							set_status("Provider: " + provider);
+						}
+					});
+				return;
+			}
+			if (command.command == "/variants" || command.command == "/thinking")
+			{
+				_prompt_edit->clear();
+				_prompt_history_index = -1;
+				radium::llm::llm_show_thinking_menu(
+					_prompt_edit,
+					radium::llm::LLMTask::FxTune,
+					[this](const QString &effort)
+					{
+						if (!effort.isEmpty())
+							set_status("Thinking effort: " + radium::llm::llm_thinking_effort_label(effort));
+					});
+				return;
+			}
+		}
 
 		if (_confirmation_pending)
 		{

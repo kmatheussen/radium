@@ -3408,7 +3408,106 @@ static float get_effect_value(struct SoundPlugin *plugin, int effect_num, enum V
 }
 
 static const char *get_effect_name(const struct SoundPlugin *plugin, int effect_num);
-  
+
+static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL
+     || effect_num < 0 || effect_num >= EFF_NUM_EFFECTS)
+    return false;
+
+  Data *data = (Data*)plugin->data;
+  float min_natural;
+  float max_natural;
+  float current_natural;
+  const char *unit_text = "";
+
+  switch(effect_num){
+  case EFF_STARTPOS:
+    min_natural = 0.0f;
+    max_natural = 100.0f;
+    current_natural = scale(data->p.startpos, 0.0f, 1.0f, 0.0f, 100.0f);
+    unit_text = "%";
+    break;
+  case EFF_FINETUNE:
+    min_natural = -100.0f;
+    max_natural = 100.0f;
+    current_natural = scale(data->p.finetune, 0.0f, 1.0f, -100.0f, 100.0f);
+    unit_text = "cents";
+    break;
+  case EFF_NOTE_ADJUST:
+    min_natural = -6.99f;
+    max_natural = 6.99f;
+    current_natural = data->p.note_adjust;
+    unit_text = "notes";
+    break;
+  case EFF_PORTAMENTO:
+    min_natural = 0.0f;
+    max_natural = MAX_PORTAMENTO;
+    current_natural = data->p.portamento;
+    unit_text = "ms";
+    break;
+  case EFF_VIBRATO_SPEED:
+    min_natural = 0.0f;
+    max_natural = MAX_VIBRATO_SPEED;
+    current_natural = data->p.vibrato_speed;
+    unit_text = "Hz";
+    break;
+  case EFF_VIBRATO_DEPTH:
+    min_natural = 0.0f;
+    max_natural = MAX_VIBRATO_DEPTH;
+    current_natural = data->p.vibrato_depth;
+    break;
+  case EFF_TREMOLO_SPEED:
+    min_natural = 0.0f;
+    max_natural = MAX_TREMOLO_SPEED;
+    current_natural = data->p.tremolo_speed;
+    unit_text = "Hz";
+    break;
+  case EFF_TREMOLO_DEPTH:
+    min_natural = 0.0f;
+    max_natural = MAX_TREMOLO_DEPTH;
+    current_natural = data->p.tremolo_depth;
+    break;
+  case EFF_A:
+    min_natural = 0.0f;
+    max_natural = MAX_A;
+    current_natural = data->p.a;
+    unit_text = "ms";
+    break;
+  case EFF_H:
+    min_natural = 0.0f;
+    max_natural = MAX_H;
+    current_natural = data->p.h;
+    unit_text = "ms";
+    break;
+  case EFF_D:
+    min_natural = 0.0f;
+    max_natural = MAX_D;
+    current_natural = data->p.d;
+    unit_text = "ms";
+    break;
+  case EFF_R:
+    min_natural = 0.0f;
+    max_natural = MAX_R;
+    current_natural = data->p.r;
+    unit_text = "ms";
+    break;
+  default:
+    return false;
+  }
+
+  if(!std::isfinite(min_natural) || !std::isfinite(max_natural) || !std::isfinite(current_natural)
+     || !(min_natural < max_natural)
+     || current_natural < min_natural - 0.001f || current_natural > max_natural + 0.001f)
+    return false;
+
+  *min_value = min_natural;
+  *max_value = max_natural;
+  *current_value = current_natural;
+  if(unit != NULL && unit_buffer_size > 0)
+    snprintf(unit, unit_buffer_size, "%s", unit_text);
+  return true;
+}
+
 static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   Data *data = (Data*)plugin->data;
   switch(effect_num){
@@ -4826,6 +4925,7 @@ static void init_plugin_type(void){
  plugin_type.set_effect_value = set_effect_value;
  plugin_type.get_effect_value = get_effect_value;
  plugin_type.get_display_value_string = get_display_value_string;
+ plugin_type.get_effect_natural_range = get_effect_natural_range;
    
  plugin_type.gui_is_visible = gui_is_visible;
  plugin_type.show_gui = show_gui;

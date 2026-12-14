@@ -897,24 +897,41 @@ public:
           param.current_native = PLUGIN_get_effect_value2(plugin, effect_num, VALUE_FROM_STORAGE, EFFECT_FORMAT_NATIVE);
 
           {
-            float min_native = 0.0f;
-            float max_native = 0.0f;
+            float min_natural = 0.0f;
+            float max_natural = 0.0f;
+            float current_natural = 0.0f;
             char unit[64] = {0};
-            if (PLUGIN_get_effect_native_range(plugin, effect_num, &min_native, &max_native, unit, sizeof(unit))
-                && std::isfinite(min_native) && std::isfinite(max_native)
-                && min_native < max_native && std::isfinite(param.current_native)
-                && param.current_native >= min_native - 0.001f
-                && param.current_native <= max_native + 0.001f){
-              param.has_native_range = true;
-              param.min_native = min_native;
-              param.max_native = max_native;
+            if (PLUGIN_get_effect_natural_range(plugin, effect_num, &min_natural, &max_natural, &current_natural, unit, sizeof(unit))
+                && std::isfinite(min_natural) && std::isfinite(max_natural) && std::isfinite(current_natural)
+                && min_natural < max_natural
+                && current_natural >= min_natural - 0.001f
+                && current_natural <= max_natural + 0.001f){
+              param.has_natural_range = true;
+              param.min_natural = min_natural;
+              param.max_natural = max_natural;
+              param.current_natural = current_natural;
               if (unit[0] != 0)
                 param.unit = QString::fromUtf8(unit);
             } else {
-              // Fall back to the normalized 0..1 range: the real range is
-              // unknown, so the LLM must not infer values from the display
-              // text (see FxInstrumentParamState::is_clamped).
-              param.is_clamped = true;
+              float min_native = 0.0f;
+              float max_native = 0.0f;
+              char native_unit[64] = {0};
+              if (PLUGIN_get_effect_native_range(plugin, effect_num, &min_native, &max_native, native_unit, sizeof(native_unit))
+                  && std::isfinite(min_native) && std::isfinite(max_native)
+                  && min_native < max_native && std::isfinite(param.current_native)
+                  && param.current_native >= min_native - 0.001f
+                  && param.current_native <= max_native + 0.001f){
+                param.has_native_range = true;
+                param.min_native = min_native;
+                param.max_native = max_native;
+                if (native_unit[0] != 0)
+                  param.unit = QString::fromUtf8(native_unit);
+              } else {
+                // Fall back to the normalized 0..1 range: the real range is
+                // unknown, so the LLM must not infer values from the display
+                // text (see FxInstrumentParamState::is_clamped).
+                param.is_clamped = true;
+              }
             }
           }
 
@@ -926,7 +943,7 @@ public:
           if (description != NULL)
             param.description = QString::fromUtf8(description).simplified().left(radium::llm::FX_CONTROL_DESCRIPTION_MAX * 2);
 
-          // A plugin may know the unit without reporting a native range (all
+          // A plugin may know the unit without reporting a range (all
           // JUCE-hosted plugins do: their values are normalized, but "%", "ms"
           // and "dB" are known). Without this the prompt would describe the
           // control as a bare 0..1 position.

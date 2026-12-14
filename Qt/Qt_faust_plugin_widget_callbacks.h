@@ -66,6 +66,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Editor.hpp"
 #include "LLM_client.hpp"
 #include "LLM_faust_session.hpp"
+#include "LLM_prompt_command_menus.hpp"
+#include "LLM_prompt_commands.hpp"
 #include "LLM_prompt_history.hpp"
 #include "LLM_settings_dialog.hpp"
 
@@ -1723,6 +1725,66 @@ public slots:
     if (prompt.isEmpty())
       return;
 
+    const radium::llm::LLMPromptCommandParseResult command = radium::llm::parse_llm_prompt_command(prompt);
+    if (command.kind == radium::llm::LLMPromptCommandParseResult::SHOW_HELP)
+    {
+      show_llm_command_help(command.help_text);
+      return;
+    }
+    if (command.kind == radium::llm::LLMPromptCommandParseResult::EXECUTE_COMMAND)
+    {
+      if (command.command == "/new")
+      {
+        a_on_clear_history_clicked();
+        return;
+      }
+      if (command.command == "/models")
+      {
+        prompt_edit->clear();
+        _llm_prompt_history_index = -1;
+        _llm_prompt_draft.clear();
+        radium::llm::llm_show_models_menu(
+          prompt_edit,
+          radium::llm::LLMTask::FaustDev2,
+          [this](const QString &text){ set_llm_status(text); },
+          [this](const QString &model)
+          {
+            set_llm_status("Model: " + model);
+          });
+        return;
+      }
+      if (command.command == "/providers")
+      {
+        prompt_edit->clear();
+        _llm_prompt_history_index = -1;
+        _llm_prompt_draft.clear();
+        radium::llm::llm_show_providers_menu(
+          prompt_edit,
+          radium::llm::LLMTask::FaustDev2,
+          [this](const QString &provider)
+          {
+            if (!provider.isEmpty())
+              set_llm_status("Provider: " + provider);
+          });
+        return;
+      }
+      if (command.command == "/variants" || command.command == "/thinking")
+      {
+        prompt_edit->clear();
+        _llm_prompt_history_index = -1;
+        _llm_prompt_draft.clear();
+        radium::llm::llm_show_thinking_menu(
+          prompt_edit,
+          radium::llm::LLMTask::FaustDev2,
+          [this](const QString &effort)
+          {
+            if (!effort.isEmpty())
+              set_llm_status("Thinking effort: " + radium::llm::llm_thinking_effort_label(effort));
+          });
+        return;
+      }
+    }
+
     // Remember the submitted prompt for Up/Down arrow key navigation, and
     // persist the history (the last 50 prompts) across sessions. Reload the
     // stored history first and merge, since each Faust Dev 2 instrument has
@@ -1793,10 +1855,19 @@ public slots:
   // nothing is appended.
   void set_llm_status(const QString &text)
   {
+    llm_status->setToolTip(QString());
     if (radium::llm::llm_prices_available())
       llm_status->setText(text + "  |  " + radium::llm::llm_format_dollars(radium::llm::llm_session_cost()));
     else
       llm_status->setText(text);
+  }
+
+  void show_llm_command_help(const QString &help_text)
+  {
+    QString one_line = help_text;
+    one_line.replace('\n', QStringLiteral("  "));
+    llm_status->setText(one_line.simplified());
+    llm_status->setToolTip(help_text);
   }
 
   // Shows the failure message in the status label, and pops up a proper

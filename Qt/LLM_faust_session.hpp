@@ -145,12 +145,15 @@ public:
 		const QJsonArray history = _llm_history;
 		const std::shared_ptr<std::atomic_bool> cancel = start_llm_request();
 		_request_in_flight = true;
+		const int epoch = _llm_request_epoch;
 		const std::shared_ptr<std::atomic_bool> alive = _alive;
 
 		send_prompt(config, code_for_request, prompt_to_send,
-		            [this, alive, config, prompt_to_send, code_for_request, compile_error, current_code, is_effect, effect_is_mono, skip_examples](bool ok, QString result_or_error)
+		            [this, alive, epoch, config, prompt_to_send, code_for_request, compile_error, current_code, is_effect, effect_is_mono, skip_examples](bool ok, QString result_or_error)
 		            {
 			            if (!*alive)
+			              return;
+			            if (_llm_request_epoch != epoch)
 			              return;
 
 			            _request_in_flight = false;
@@ -201,9 +204,9 @@ public:
 			            }
 		            },
 		            history, cancel, 0.2,
-		            [this, alive](int reasoning_chars, int content_chars)
+		            [this, alive, epoch](int reasoning_chars, int content_chars)
 		            {
-			            if (*alive)
+			            if (*alive && _llm_request_epoch == epoch)
 			              update_progress(reasoning_chars, content_chars);
 		            },
 		            skip_examples,
@@ -231,6 +234,7 @@ public:
 		if (_llm_cancel)
 		  *_llm_cancel = true;
 		_llm_cancel.reset();
+		_llm_request_epoch++;
 		_host.set_cancel_enabled(false);
 		_host.set_generate_enabled(true);
 

@@ -806,6 +806,15 @@ bool PLUGIN_get_effect_native_range(struct SoundPlugin *plugin, int effect_num, 
   return plugin->type->get_effect_native_range(plugin, effect_num, min_value, max_value, unit, unit_buffer_size);
 }
 
+bool PLUGIN_get_effect_natural_range(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->type == NULL || min_value == NULL || max_value == NULL || current_value == NULL
+     || effect_num < 0 || effect_num >= plugin->type->num_effects
+     || plugin->type->get_effect_natural_range == NULL)
+    return false;
+
+  return plugin->type->get_effect_natural_range(plugin, effect_num, min_value, max_value, current_value, unit, unit_buffer_size);
+}
+
 void PLUGIN_get_effect_unit(struct SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   if(buffer == NULL || buffersize <= 0)
     return;

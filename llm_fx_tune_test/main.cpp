@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../faust_llm_test/radium_env.hpp"
 
 #include "../Qt/LLM_fx_tune.hpp"
+#include "../Qt/LLM_prompt_commands.hpp"
 #include "../audio/AudioAnalyzer.h"
 
 using namespace radium::llm;
@@ -287,6 +288,283 @@ static void test_parse_instrument_changes(void)
 	check(native_clamped.instrument_changes.size() == 1 && native_clamped.instrument_changes[0].value_is_native, "native range keeps native units");
 }
 
+static void test_natural_ranges(void)
+{
+	printf("natural instrument ranges (log regression):\n");
+
+	const QVector<FxParamState> states = make_states();
+
+	FxInstrumentContext instrument;
+	instrument.type_name = "Sample Player";
+	instrument.plugin_name = "Sample Player";
+	instrument.plugin_version = 1;
+
+	FxInstrumentParamState note;
+	note.effect_num = 2;
+	note.name = "Note adjustment";
+	note.display_name = "Note adjustment";
+	note.description = "Pitch adjustment in notes.";
+	note.current_display = "0.00 notes";
+	note.current_scaled = 0.5f;
+	note.has_natural_range = true;
+	note.min_natural = -6.99f;
+	note.max_natural = 6.99f;
+	note.current_natural = 0.0f;
+	note.unit = "notes";
+	note.format = FX_INSTRUMENT_PARAM_FLOAT;
+	instrument.params.append(note);
+
+	// The prompt supplies the natural range in the unit the user sees, and
+	// no longer asks the model to convert notes to a normalized 0..1 position.
+	{
+		const QString message = build_fx_user_message(states, instrument, "Note adjustment");
+		check(message.contains("- Note adjustment [continuous; range -6.99 to 6.99 notes; current 0 notes; displayed 0.00 notes]"),
+		      "the prompt shows the natural range and current value");
+		check(!message.contains("position 0.500"), "the raw normalized position is not exposed for a ranged control");
+	}
+
+	// An exact decimal endpoint must not trigger a bogus float-precision clamp
+	// warning ("from -6.99 to its minimum -6.99").
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"instrument_changes":[{"name":"Note adjustment","value":-6.99}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(parsed.ok && parsed.instrument_changes.size() == 1, "an exact natural endpoint parses");
+		check(parsed.warnings.isEmpty(), "an exact natural endpoint does not produce a spurious clamp warning");
+		check(parsed.instrument_changes.size() == 1
+		      && std::fabs(parsed.instrument_changes[0].value_scaled) < 0.00001f,
+		      "the exact natural minimum maps to the lower endpoint");
+	}
+
+	// The log's failure: "Note adjustment" + "+1" was guessed as 0.541667 and
+	// produced +0.58 notes. +1 must convert to exactly +1 note.
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"instrument_changes":[{"name":"Note adjustment","value":1}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(parsed.ok && parsed.instrument_changes.size() == 1, "a natural value parses");
+		if (parsed.instrument_changes.size() == 1){
+			const FxInstrumentChange &change = parsed.instrument_changes[0];
+			const float expected_scaled = (1.0f + 6.99f) / (6.99f + 6.99f);
+			check(!change.value_is_native, "natural-valued controls apply through the scaled converter");
+			check(std::fabs(change.value_scaled - expected_scaled) < 0.00001f,
+			      "+1 note converts to the exact normalized position (not 0.541667)");
+			check(change.unit == "notes", "the natural unit is kept for the summary");
+			check(change.old_display == "0.00 notes", "the old plugin display text is kept");
+		}
+	}
+
+	// Clamping uses the natural range, not 0..1.
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"instrument_changes":[{"name":"Note adjustment","value":10}]})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(parsed.ok && parsed.instrument_changes.size() == 1 && parsed.warnings.size() == 1,
+		      "a value above the natural range is clamped with one warning");
+		check(parsed.instrument_changes.size() == 1
+		      && parsed.instrument_changes[0].value_native == 6.99f
+		      && std::fabs(parsed.instrument_changes[0].value_scaled - 1.0f) < 0.00001f,
+		      "the natural maximum maps to the full-scale position");
+	}
+
+	// Modulator bounds are natural units too, avoiding the log's asymmetric
+	// 0.44..0.60 normalized range for "about one note either way".
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"changes":[],"modulators":[{"action":"add","effect":"Note adjustment","type":"sine","tempo_numerator":1,"tempo_denominator":2,"min":-1,"max":1}],"explanation":"Vibrato."})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(parsed.ok && parsed.modulations.size() == 1, "natural modulator bounds parse");
+		if (parsed.modulations.size() == 1){
+			const FxModulation &modulation = parsed.modulations[0];
+			const float min_expected = (-1.0f + 6.99f) / (6.99f + 6.99f);
+			const float max_expected = (1.0f + 6.99f) / (6.99f + 6.99f);
+			check(modulation.bounds_are_natural && modulation.has_min_natural && modulation.has_max_natural,
+			      "the natural bounds are marked as natural");
+			check(std::fabs(modulation.min_scaled - min_expected) < 0.00001f
+			      && std::fabs(modulation.max_scaled - max_expected) < 0.00001f,
+			      "-1..1 notes converts to the exact symmetric normalized bounds");
+			check(modulation.min_natural == -1.0f && modulation.max_natural == 1.0f,
+			      "the natural bounds are retained for the status summary");
+			const QString summary = fx_summarize_modulations(QVector<FxModulation>{modulation});
+			check(summary.contains("-1 to 1 notes"), "the modulation summary uses the natural unit and bounds");
+		}
+	}
+
+	// A natural ranged control with a display readback summarizes in the
+	// plugin's own units.
+	{
+		FxInstrumentChange change;
+		change.plugin_name = "Sample Player";
+		change.name = "Note adjustment";
+		change.display_name = "Note adjustment";
+		change.old_value_scaled = 0.5f;
+		change.value_scaled = (1.0f + 6.99f) / 13.98f;
+		change.old_display = "0.00 notes";
+		change.new_display = "+1.00 note";
+		change.unit = "notes";
+		const QString summary = fx_summarize_instrument_changes(QVector<FxInstrumentChange>{change});
+		check(summary.contains("Sample Player: Note adjustment 0.00 notes -> +1.00 note"),
+		      "the applied summary shows the plugin's natural values");
+	}
+
+	// The rules must tell the model to treat a short reply as the answer to
+	// its pending question (the log's "Add modulation" -> "Note adjustment" ->
+	// "+1" -> "I meant, modulate note adjustment" sequence).
+	{
+		const QString prompt = build_fx_system_prompt();
+		check(prompt.contains("previous reply ended with an \"ask\" question"),
+		      "the rules describe answering a pending question");
+		check(prompt.contains("plausible answer to it"), "the rules recognize a plausible short answer");
+		check(prompt.contains("Do not reinterpret the answer as a new, unrelated request"),
+		      "the rules forbid treating the answer as a new request");
+		check(prompt.contains("a short control name such as \"Note adjustment\" means: modulate that control"),
+		      "the rules include the log's modulation example");
+		check(prompt.contains("Clarifying questions: never combine a non-empty \"ask\" with any action"),
+		      "the rules forbid combining a question with actions");
+		check(prompt.contains("The host ignores proposed actions when \"ask\" is set"),
+		      "the rules describe the host's ask sanitization");
+	}
+
+	// The log's first reply both modulated Finetune and asked which control
+	// to modulate. The action must be ignored so the user does not get an
+	// unrequested Finetune modulator before answering.
+	{
+		FxInstrumentContext with_finetune = instrument;
+		FxInstrumentParamState finetune;
+		finetune.effect_num = 1;
+		finetune.name = "Finetune";
+		finetune.display_name = "Finetune";
+		finetune.current_display = "0.000000 cents";
+		finetune.current_scaled = 0.5f;
+		finetune.has_natural_range = true;
+		finetune.min_natural = -100.0f;
+		finetune.max_natural = 100.0f;
+		finetune.current_natural = 0.0f;
+		finetune.unit = "cents";
+		finetune.format = FX_INSTRUMENT_PARAM_FLOAT;
+		with_finetune.params.prepend(finetune);
+
+		const FxParseResult first = parse_fx_response(
+		  R"({"changes":[],"instrument_changes":[],"modulators":[{"action":"add","effect":"Finetune","type":"sine","tempo_numerator":1,"tempo_denominator":2,"min":-15,"max":15}],"add_plugins":[],"remove_plugins":[],"create_faust":"","create_faust_name":"","switch_to":"","ask":"Which control should I modulate? For example, Finetune for a gentle vibrato, or Vibrato Depth for a classic vibrato.","answer":"","explanation":""})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), with_finetune);
+		check(first.ok && !first.ask.isEmpty(), "the ambiguous request asks a question");
+		check(first.modulations.isEmpty(), "the Finetune modulation proposed alongside the question is ignored");
+		check(first.warnings.size() == 1, "the ignored modulation is reported");
+
+		const FxParseResult answer = parse_fx_response(
+		  R"({"changes":[],"instrument_changes":[],"modulators":[{"action":"add","effect":"Note adjustment","type":"sine","tempo_numerator":1,"tempo_denominator":2,"min":-0.5,"max":0.5}],"add_plugins":[],"remove_plugins":[],"create_faust":"","create_faust_name":"","switch_to":"","ask":"","answer":"","explanation":"Added a slow sine modulator."})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), with_finetune);
+		check(answer.ok && answer.modulations.size() == 1
+		      && answer.modulations[0].effect == "Note adjustment"
+		      && std::fabs(answer.modulations[0].min_scaled - (-0.5f + 6.99f) / 13.98f) < 0.00001f
+		      && std::fabs(answer.modulations[0].max_scaled - (0.5f + 6.99f) / 13.98f) < 0.00001f,
+		      "the follow-up adds only the requested Note adjustment modulation with natural bounds");
+
+		FxInstrumentContext with_modulator = with_finetune;
+		for (FxInstrumentParamState &param : with_modulator.params)
+			if (param.name == "Note adjustment")
+				param.has_modulator = true;
+
+		const FxParseResult widened = parse_fx_response(
+		  R"({"changes":[],"instrument_changes":[],"modulators":[{"action":"replace","effect":"Note adjustment","type":"sine","tempo_numerator":1,"tempo_denominator":2,"min":-2.0,"max":2.0}],"add_plugins":[],"remove_plugins":[],"create_faust":"","create_faust_name":"","switch_to":"","ask":"","answer":"","explanation":"Widened the existing Note adjustment modulator."})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), with_modulator);
+		check(widened.ok && widened.modulations.size() == 1
+		      && widened.modulations[0].action == FxModulation::REPLACE
+		      && widened.modulations[0].min_natural == -2.0f
+		      && widened.modulations[0].max_natural == 2.0f,
+		      "the widened -2..2 note replacement is parsed in natural units");
+	}
+}
+
+static void test_transpose_and_modulated_controls(void)
+{
+	printf("transpose and modulated-control guidance (log regression):\n");
+
+	const QString prompt = build_fx_system_prompt();
+	check(prompt.contains("transpose the whole instrument/patch up or down"),
+	      "the rules route whole-instrument transposition");
+	check(prompt.contains("'System Transpose Voice 1'"), "the rules name System Transpose Voice 1");
+	check(prompt.contains("-24 = two octaves down"), "the rules give the two-octave transpose value");
+	check(prompt.contains("absolute offset from the original played note, not cumulative and not relative to another voice"),
+	      "the rules state that voice transpose is absolute");
+	check(prompt.contains("Voice 2 a fifth above the ORIGINAL note is +7 semitones"), "the rules give the +7 fifth example");
+	check(prompt.contains("not -17, -12 or -18"), "the rules reject the wrong relative-subtraction answers");
+	check(prompt.contains("Absolute transpose offset from the original played note in semitones (12 = one octave up, 7 = a fifth above; not relative to another voice)."),
+	      "the voice transpose control description also says it is absolute");
+	check(prompt.contains("Adding or enabling a note duplicator voice raises the level"), "the rules warn that an added voice raises the level");
+	check(prompt.contains("stays below 0 dB, and if the measurements already report clipping, lower the level in the same reply"),
+	      "the rules require keeping the added voice below clipping");
+	check(prompt.contains("If the value you propose is already the current value"), "repeated complaints check for no-op values");
+	check(prompt.contains("never repeat the same explanation"), "repeated complaints forbid repeating a wrong explanation");
+	check(prompt.contains("never clamp it to its minimum and claim the requested amount was reached"),
+	      "the rules forbid clamping Note adjustment and claiming success");
+	check(prompt.contains("continuously overwritten by its LFO"),
+	      "the rules explain that a modulator overwrites its target");
+	check(prompt.contains("remove that modulator as well"),
+	      "the rules say to remove a conflicting modulator when changing another control");
+	check(prompt.contains("at 120 BPM 1/2 = one cycle per 2 beats = 1 Hz"),
+	      "the rules give the correct 1/2 speed at 120 BPM");
+	check(prompt.contains("the default 1/2 is not slow"), "the rules do not call the default speed slow");
+
+	QVector<FxParamState> states = make_states();
+	for (FxParamState &state : states)
+		if (state.param.name == "System On/Off Voice 1")
+			state.current_native = 1.0f;
+
+	FxInstrumentContext instrument;
+	instrument.type_name = "Sample Player";
+	instrument.plugin_name = "Sample Player";
+	instrument.plugin_version = 1;
+	FxInstrumentParamState note;
+	note.effect_num = 2;
+	note.name = "Note adjustment";
+	note.display_name = "Note adjustment";
+	note.current_display = "-3.99 notes";
+	note.current_scaled = (-3.99f + 6.99f) / 13.98f;
+	note.has_natural_range = true;
+	note.min_natural = -6.99f;
+	note.max_natural = 6.99f;
+	note.current_natural = -3.99f;
+	note.unit = "notes";
+	note.format = FX_INSTRUMENT_PARAM_FLOAT;
+	note.has_modulator = true;
+	instrument.params.append(note);
+
+	// The correct reply to "Transpose down 2 octaves" while Note adjustment
+	// is modulated: transpose the original voice down 24 semitones and remove
+	// the conflicting Note adjustment modulator.
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"changes":[{"name":"System Transpose Voice 1","value":-24}],"instrument_changes":[],"modulators":[{"action":"remove","effect":"Note adjustment"}],"explanation":"Transposed voice 1 down two octaves and removed the Note adjustment modulation."})",
+		  states, QVector<FxPlugin>(), QVector<FxPlugin>(), instrument);
+		check(parsed.ok && parsed.warnings.isEmpty(), "the transpose-plus-remove reply parses cleanly");
+		const FxChange *transpose = find_change(parsed.changes, "System Transpose Voice 1");
+		check(transpose != NULL && std::fabs(transpose->value + 24.0f) < 0.001f,
+		      "System Transpose Voice 1 accepts -24 semitones");
+		check(parsed.modulations.size() == 1
+		      && parsed.modulations[0].action == FxModulation::REMOVE
+		      && parsed.modulations[0].effect == "Note adjustment",
+		      "the conflicting Note adjustment modulator is removed in the same reply");
+		check(fx_band_enable_changes(states, parsed.changes).isEmpty(),
+		      "voice 1 is already on, so no extra enable change is needed");
+	}
+
+	// The log's fix: with voice 1 down two octaves (-24), a voice a fifth
+	// above the original note is +7 semitones, not -17/-12/-18.
+	{
+		const FxParseResult parsed = parse_fx_response(
+		  R"({"changes":[{"name":"System Transpose Voice 2","value":7},{"name":"System On/Off Voice 2","value":1},{"name":"System Volume Voice 2","value":-12}],"explanation":"Added a fifth above the original note."})",
+		  states);
+		check(parsed.ok && parsed.warnings.isEmpty(), "the absolute fifth-above reply parses cleanly");
+		const FxChange *transpose = find_change(parsed.changes, "System Transpose Voice 2");
+		check(transpose != NULL && std::fabs(transpose->value - 7.0f) < 0.001f,
+		      "System Transpose Voice 2 accepts +7 semitones");
+		const FxChange *volume = find_change(parsed.changes, "System Volume Voice 2");
+		check(volume != NULL && std::fabs(volume->value + 12.0f) < 0.001f,
+		      "the new voice can be set lower to preserve headroom");
+	}
+}
+
 static void test_parse_fenced_and_prose(void)
 {
 	printf("parse fenced/prose:\n");
@@ -442,7 +720,9 @@ static void test_prompts(void)
 	check(system_prompt.contains("change that control instead of inserting a different plugin"), "system prompt prefers a matching instrument control");
 	check(system_prompt.contains("the current instrument's own controls come first"), "system prompt prefers the instrument's own controls");
 	check(system_prompt.contains("never round normalized values to three decimals"), "system prompt preserves precision for integer controls");
-	check(system_prompt.contains("native values and the unit shown"), "system prompt prefers native values when available");
+	check(system_prompt.contains("natural values in the unit shown"), "system prompt prefers natural values when a control lists a range");
+	check(system_prompt.contains("the same natural unit listed for a current-instrument control"), "the modulation rule uses natural bounds for ranged controls");
+	check(system_prompt.contains("previous reply ended with an \"ask\" question"), "the rules cover following up on a pending question");
 	check(system_prompt.contains("0.768333, not 0.768"), "system prompt demonstrates precise scaled fallback values");
 	check(system_prompt.contains("Available effect plugins"), "system prompt points at the plugin list");
 	check(system_prompt.contains("Faust Dev 2"), "system prompt suggests Faust Dev 2 when no effect is available");
@@ -484,7 +764,8 @@ static void test_prompts(void)
 	check(instrument_message.contains("Organ [Ladspa]"), "user message identifies the current plugin instrument");
 	check(instrument_message.contains("2nd harmonic [control name: Harmonic 2] [continuous; normalized range 0 to 1; current 0.400000; displayed 0.4]"), "user message includes visible and exact instrument control names, format and value");
 	check(instrument_message.contains("Level of the second harmonic."), "user message includes instrument control description");
-	check(instrument_message.contains("pitch_glide_length [integer; native range 0 to 1200 ms; current native 420 ms; normalized 0.350000; displayed pitch_glide_length: 420]"), "user message includes native range, unit and value when available");
+	check(instrument_message.contains("pitch_glide_length [integer; range 0 to 1200 ms; current 420 ms; displayed pitch_glide_length: 420]"), "user message includes natural range, unit and value when available");
+	check(!instrument_message.contains("native range"), "the prompt does not expose the internal native-range wording");
 
 	// The generic MIDI controller controls (Breath/PitchBend/... on channels
 	// 1-16) cannot shape a mixing change and used to be most of the list.
@@ -1213,8 +1494,8 @@ static void test_compact_controls(void)
 	// Native-range groups hoist the unit instead.
 	{
 		const QString message = build_fx_user_message(states, make_instrument(4, FX_INSTRUMENT_PARAM_FLOAT, false, "ms"), "x");
-		check(message.contains("value = native value, unit ms"), "the unit is hoisted for native-range controls");
-		check(message.contains("- Layer: Knob 0 = 100 ms"), "the native value is shown");
+		check(message.contains("value = natural value, unit ms, range 0 to 1000 ms"), "the unit and range are hoisted for ranged controls");
+		check(message.contains("- Layer: Knob 0 = 100 ms"), "the natural value is shown");
 	}
 
 	// Mixed formats (on/off next to continuous) keep the verbose form, so no
@@ -2355,7 +2636,21 @@ static void test_ask(void)
 	{
 		const FxParseResult result = parse_fx_response(
 		  R"({"changes":[{"name":"System Eq1 L.","value":3}],"ask":"More?", "explanation":"x"})", states);
-		check(result.ok && result.ask == "More?" && result.changes.size() == 1, "a question can accompany changes");
+		check(result.ok && result.ask == "More?", "a question is still parsed when actions accompany it");
+		check(result.changes.isEmpty(), "actions are ignored when the reply asks a clarifying question");
+		check(result.warnings.size() == 1, "ignoring actions with a question is reported as a warning");
+	}
+
+	{
+		const FxParseResult result = parse_fx_response(
+		  R"({"changes":[],"instrument_changes":[],"modulators":[{"action":"add","effect":"System Hp F."}],"add_plugins":[],"remove_plugins":[],"create_faust":"an effect","create_faust_name":"Effect","switch_to":"Other","ask":"Which control?","answer":"","explanation":""})",
+		  states);
+		check(result.ok && result.ask == "Which control?", "the question survives");
+		check(result.changes.isEmpty() && result.instrument_changes.isEmpty() && result.modulations.isEmpty()
+		      && result.plugins.isEmpty() && result.removed_plugins.isEmpty()
+		      && result.create_faust.isEmpty() && result.create_faust_name.isEmpty() && result.switch_to.isEmpty(),
+		      "every kind of action is ignored when a question is asked");
+		check(fx_applied_summary(result, states).isEmpty(), "an ask reply has no applied summary");
 	}
 
 	{
@@ -2951,6 +3246,53 @@ static void test_summarize(void)
 	}
 }
 
+static void test_prompt_commands(void)
+{
+	printf("prompt commands:\n");
+
+	LLMPromptCommandParseResult result = parse_llm_prompt_command("make it warmer");
+	check(result.kind == LLMPromptCommandParseResult::NORMAL_PROMPT, "a normal prompt stays a normal prompt");
+
+	result = parse_llm_prompt_command("  /new  ");
+	check(result.kind == LLMPromptCommandParseResult::EXECUTE_COMMAND, "/new is a known command");
+	check(result.command == "/new", "/new reports its command name");
+
+	result = parse_llm_prompt_command("/new foo");
+	check(result.kind == LLMPromptCommandParseResult::SHOW_HELP, "/new with arguments shows help");
+	check(result.help_text.contains("/new") && result.help_text.contains("Start a new session"), "the /new argument help lists the command");
+
+	result = parse_llm_prompt_command("/unknown");
+	check(result.kind == LLMPromptCommandParseResult::SHOW_HELP, "an unknown slash command shows help");
+	check(result.help_text.contains("Unknown command") && result.help_text.contains("/unknown"), "unknown-command help names the input");
+
+	result = parse_llm_prompt_command("/");
+	check(result.kind == LLMPromptCommandParseResult::SHOW_HELP, "a bare slash shows help");
+
+	result = parse_llm_prompt_command("/models");
+	check(result.kind == LLMPromptCommandParseResult::EXECUTE_COMMAND && result.command == "/models",
+	      "/models is a known command");
+	result = parse_llm_prompt_command("/providers");
+	check(result.kind == LLMPromptCommandParseResult::EXECUTE_COMMAND && result.command == "/providers",
+	      "/providers is a known command");
+	result = parse_llm_prompt_command("/variants");
+	check(result.kind == LLMPromptCommandParseResult::EXECUTE_COMMAND && result.command == "/variants",
+	      "/variants is a known command");
+	result = parse_llm_prompt_command("/thinking");
+	check(result.kind == LLMPromptCommandParseResult::EXECUTE_COMMAND && result.command == "/thinking",
+	      "/thinking is a known command");
+
+	result = parse_llm_prompt_command("/thinking high");
+	check(result.kind == LLMPromptCommandParseResult::SHOW_HELP,
+	      "a known command with arguments shows help");
+	check(result.help_text.contains("/models") && result.help_text.contains("/thinking")
+	      && result.help_text.contains("/variants") && result.help_text.contains("/providers"),
+	      "the command help lists the new commands");
+
+	const QString help = llm_prompt_commands_help_text();
+	for (const LLMPromptCommand &command : llm_prompt_commands())
+	  check(help.contains(command.usage) && help.contains(command.description), "the help text lists every command");
+}
+
 int main(int argc, char **argv)
 {
 	printf("llm_fx_tune_test\n");
@@ -2958,6 +3300,8 @@ int main(int argc, char **argv)
 	test_catalog();
 	test_parse_valid();
 	test_parse_instrument_changes();
+	test_natural_ranges();
+	test_transpose_and_modulated_controls();
 	test_parse_fenced_and_prose();
 	test_parse_case_insensitive();
 	test_parse_warnings_and_clamping();
@@ -2998,6 +3342,7 @@ int main(int argc, char **argv)
 	test_parse_errors();
 	test_band_enable();
 	test_summarize();
+	test_prompt_commands();
 
 	if (g_failures == 0)
 	{
