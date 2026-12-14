@@ -774,7 +774,6 @@ public:
       //if(xsplitter!=NULL)
       //  xsplitter = (QWidget*)g_mixer_widget->parent();
       pauseUpdates(w, 15); // Prevent some flickering.
-      pauseUpdates(g_main_window, 15); // Prevent some flickering.
             
       w->hide();
       get_mixer_bottom_bar(g_mixer_widget)->show();
@@ -824,6 +823,7 @@ public:
     FOCUSFRAMES_set_focus(radium::KeyboardFocusFrameType::MIXER, true);
 
     GFX_update_main_x_splitter_grow_widget();
+    GFX_refresh_editor_layout_after_main_x_splitter_change();
   }
 
 public slots:

@@ -3376,17 +3376,6 @@ protected:
       }GL_unlock();
     }
 
-    // Ensure editor is redrawn after resizing. For some reason, it doesn't always work to set must_redraw=true in the resize event virtual method.
-    {
-      static int last_height = -1;
-      EditorWidget *editor = static_cast<EditorWidget*>(window->os_visual.widget);
-      int new_height = editor->gl_widget->height();
-      if (new_height != last_height){
-        window->must_redraw = true;
-        last_height = new_height;
-      }
-    }
-
     GL_update();
     
     SEQUENCER_WIDGET_call_very_often();
@@ -4830,8 +4819,11 @@ int radium_main(const char *arg){
   
   //g_qt_is_running = false;
 
-  if (editor->gl_widget != NULL)
-    GL_stop_widget(editor->gl_widget);
+  if (editor->gl_widget != NULL){
+    QWidget *gl_widget = editor->gl_widget;
+    editor->gl_widget = NULL;
+    GL_stop_widget(gl_widget);
+  }
 
   D(GFX_ShowProgressMessage("6", true));
   fprintf(stderr,"          ENDING 2\n");
