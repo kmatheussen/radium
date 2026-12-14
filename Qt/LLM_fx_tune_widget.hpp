@@ -177,7 +177,10 @@ public:
 		controls_layout->setSpacing(2);
 
 		_menu_button = new MyQButton(frame);
-		_menu_button->setText(QString::fromUtf8("\xe2\x98\xb0")); // ☰
+		// The button text is an SVG filename, which draw-button renders as the
+		// hamburger icon. Unlike the Unicode character "☰", the SVG does not
+		// depend on a font containing the glyph (Windows' default font does not).
+		_menu_button->setText("hamburger-list-menu-svgrepo-com.svg");
 		_menu_button->setToolTip("Menu");
 		_menu_button->setPopupMode(QToolButton::InstantPopup);
 		// MyQButton draws its box one pixel inside the widget by default, which
@@ -760,6 +763,11 @@ private:
 		for (QWidget *widget : widgets)
 			if (widget != NULL)
 				widget->setFixedHeight(height);
+
+		// The menu button's text is a long SVG filename, so don't let its
+		// width be based on the text length. Make it square instead.
+		if (_menu_button != NULL)
+			_menu_button->setFixedWidth(height);
 	}
 
 	// Appends one conversation entry to the terminal. The entries wrap at
