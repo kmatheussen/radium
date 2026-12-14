@@ -123,12 +123,26 @@ static void maybeInformAboutNewVersion(QString newestversion = "3.5.1"){
 #  define UPDATE_CHECK_PLATFORM "unknown"
 #endif
 
+#if defined(FULL_VERSION) && FULL_VERSION==0
+#  define UPDATE_CHECK_DEMO "1"
+#else
+#  define UPDATE_CHECK_DEMO "0"
+#endif
+
+#if defined(IS_LINUX_BINARY) || defined(IS_MACOS_BINARY) || defined(IS_WINDOWS_BINARY)
+#  define UPDATE_CHECK_BINARY "1"
+#else
+#  define UPDATE_CHECK_BINARY "0"
+#endif
+
 #if defined(RELEASE)
 static QByteArray update_check_headers(void){
   return QString("User-Agent: Radium/" RADIUM_VERSION "\r\n"
                  "X-Radium-Client: update-check/1\r\n"
                  "X-Radium-Version: " RADIUM_VERSION "\r\n"
                  "X-Radium-Platform: " UPDATE_CHECK_PLATFORM "\r\n"
+                 "X-Radium-Demo: " UPDATE_CHECK_DEMO "\r\n"
+                 "X-Radium-Binary: " UPDATE_CHECK_BINARY "\r\n"
                  "X-Radium-Secret: " UPDATE_CHECK_SECRET)
     .toUtf8();
 }

@@ -29,6 +29,8 @@ BUILDTYPE ?= DEBUG
 #BUILDTYPE=RELEASE
 
 IS_LINUX_BINARY ?= 
+IS_MACOS_BINARY ?=
+IS_WINDOWS_BINARY ?=
 
 
 # 5. Full path to a python2 executable.  (Think it needs to be at least V2.4)
@@ -560,7 +562,7 @@ FLAGOPTS = $(DEFINES) -DGUIISQT -DFULL_VERSION=$(FULL_VERSION) -DIS_LITTLE_ENDIA
 
 RADIUM_VST2SDK_PATH ?= ${HOME}/SDKs/vstsdk2.4
 
-COMMONOPT = -fno-omit-frame-pointer -D__STDC_FORMAT_MACROS=1 -c `cat buildtype.opt` -I$(GCDIR)/include -I$(P) $(PYOPTS) `cat flagopts.opt` $(MIDIINC) $(OS_OPTS) $(VST_OPTS) -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unknown-pragmas -fno-strict-aliasing -Wmissing-field-initializers -Wnull-dereference -Wwrite-strings -Werror=uninitialized $(WNO_VLA_CXX_EXTENSION) -DTHREADED_OPENGL=$(RADIUM_THREADED_OPENGL)  $(IS_LINUX_BINARY) $(IS_MACOS_BINARY) -I $(RADIUM_VST2SDK_PATH) 
+COMMONOPT = -fno-omit-frame-pointer -D__STDC_FORMAT_MACROS=1 -c `cat buildtype.opt` -I$(GCDIR)/include -I$(P) $(PYOPTS) `cat flagopts.opt` $(MIDIINC) $(OS_OPTS) $(VST_OPTS) -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unknown-pragmas -fno-strict-aliasing -Wmissing-field-initializers -Wnull-dereference -Wwrite-strings -Werror=uninitialized $(WNO_VLA_CXX_EXTENSION) -DTHREADED_OPENGL=$(RADIUM_THREADED_OPENGL)  $(IS_LINUX_BINARY) $(IS_MACOS_BINARY) $(IS_WINDOWS_BINARY) -I $(RADIUM_VST2SDK_PATH) 
 #-fdelete-null-pointer-checks 
 # $(WERROR)
 
