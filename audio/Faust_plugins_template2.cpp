@@ -592,6 +592,23 @@ static bool get_effect_native_range(SoundPlugin *plugin, int effect_num, float *
   return true;
 }
 
+static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL)
+    return false;
+
+  if(!get_effect_native_range(plugin, effect_num, min_value, max_value, unit, unit_buffer_size))
+    return false;
+
+  Data *data = (Data*)plugin->data;
+  const MyUI::Controller *controller = &data->voices[0].myUI._controllers.at(effect_num);
+  const float current = safe_float_read(controller->control_port);
+  if(!std::isfinite(current) || current < *min_value - 0.001f || current > *max_value + 0.001f)
+    return false;
+
+  *current_value = current;
+  return true;
+}
+
 static void get_display_value_string2(Data *data, int effect_num, char *buffer, int buffersize){
   Voice *voice = &data->voices[0];
   MyUI::Controller *controller = &voice->myUI._controllers.at(effect_num);
@@ -677,6 +694,8 @@ static void fill_type(SoundPluginType *type){
 
  type->set_effect_value         = set_effect_value;
  type->get_effect_value         = get_effect_value;
+ type->get_effect_native_range  = get_effect_native_range;
+ type->get_effect_natural_range = get_effect_natural_range;
  type->get_display_value_string = get_display_value_string;
  type->get_effect_description   = get_effect_description;
  type->RT_get_latency           = RT_get_latency;

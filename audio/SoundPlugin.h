@@ -422,13 +422,23 @@ typedef struct SoundPluginType{
   bool (*get_effect_native_range)(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, char *unit, int unit_buffer_size);
 
   // Optional machine-readable natural (user-facing) range for LLM/UI clients.
-  // The values are in the unit the plugin displays (notes, cents, ms, Hz, %),
-  // and map linearly onto the normalized 0..1 effect value. Return true only
-  // when min, max and current are finite and meaningful; unit may be empty for
-  // a dimensionless control. Called from the main thread, without the player
-  // lock. Unlike get_effect_native_range, this can be used when the plugin's
-  // internal native value differs from the displayed value.
+  // The values are in the unit the plugin displays (notes, cents, ms, Hz, %).
+  // If get_effect_scaled_value_from_natural is NULL they must map linearly
+  // onto the normalized 0..1 effect value; otherwise that callback performs
+  // the conversion. Return true only when min, max and current are finite and
+  // meaningful; unit may be empty for a dimensionless control. Called from the
+  // main thread, without the player lock. Unlike get_effect_native_range, this
+  // can be used when the plugin's internal native value differs from the
+  // displayed value.
   bool (*get_effect_natural_range)(struct SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size);
+
+  // Optional conversion from a natural value returned by
+  // get_effect_natural_range to the normalized 0..1 value accepted by
+  // set_effect_value(EFFECT_FORMAT_SCALED). Use this when the natural scale is
+  // nonlinear (dB, power curve, piecewise, ...). NULL means linear mapping
+  // between the natural range endpoints. Called from the main thread, without
+  // the player lock.
+  bool (*get_effect_scaled_value_from_natural)(struct SoundPlugin *plugin, int effect_num, float natural_value, float *scaled_value);
 
   // Optional unit text for one effect ("ms", "%", "dB", ...), when the plugin
   // knows it even though it does not report a native range. Used by the LLM

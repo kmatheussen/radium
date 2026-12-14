@@ -534,6 +534,72 @@ static const char *get_effect_name(const struct SoundPlugin *plugin, int effect_
   }    
 }
 
+static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL
+     || effect_num < 0 || effect_num >= NUM_EFFECTS)
+    return false;
+
+  Data *data = (Data*)plugin->data;
+  int minval;
+  int maxval;
+  get_minval_and_maxval(effect_num, &minval, &maxval);
+
+  float min_natural;
+  float max_natural;
+  float current_natural;
+  if(effect_num == CHANNEL){
+    min_natural = 1.0f;
+    max_natural = 16.0f;
+    current_natural = data->values[effect_num] + 1.0f;
+  }else{
+    min_natural = minval;
+    max_natural = maxval;
+    current_natural = data->values[effect_num];
+  }
+
+  if(!isfinite(min_natural) || !isfinite(max_natural) || !isfinite(current_natural)
+     || !(min_natural < max_natural)
+     || current_natural < min_natural - 0.001f || current_natural > max_natural + 0.001f)
+    return false;
+
+  *min_value = min_natural;
+  *max_value = max_natural;
+  *current_value = current_natural;
+  if(unit != NULL && unit_buffer_size > 0)
+    unit[0] = 0;
+  return true;
+}
+
+static bool get_effect_scaled_value_from_natural(SoundPlugin *plugin, int effect_num, float natural_value, float *scaled_value){
+  if(plugin == NULL || plugin->data == NULL || scaled_value == NULL
+     || effect_num < 0 || effect_num >= NUM_EFFECTS)
+    return false;
+
+  int minval;
+  int maxval;
+  get_minval_and_maxval(effect_num, &minval, &maxval);
+
+  // CHANNEL is displayed one higher than its internal value (1..16 vs 0..15).
+  double internal_value = natural_value;
+  if(effect_num == CHANNEL)
+    internal_value -= 1.0;
+
+  // RT_set_effect_value maps scaled values onto [minval-1, maxval+1] before
+  // clamping to [minval, maxval]. Invert that mapping.
+  const double low = (double)minval - 1.0;
+  const double high = (double)maxval + 1.0;
+  if(!(high > low))
+    return false;
+
+  double scaled = (internal_value - low) / (high - low);
+  if(scaled < 0.0)
+    scaled = 0.0;
+  if(scaled > 1.0)
+    scaled = 1.0;
+  *scaled_value = (float)scaled;
+  return true;
+}
+
 static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   Data *data = (Data*)plugin->data;
 
@@ -617,6 +683,8 @@ void create_midimessages_plugin(void){
   
   plugin_type->set_effect_value = RT_set_effect_value;
   plugin_type->get_effect_value = RT_get_effect_value;
+  plugin_type->get_effect_natural_range = get_effect_natural_range;
+  plugin_type->get_effect_scaled_value_from_natural = get_effect_scaled_value_from_natural;
   plugin_type->get_display_value_string = get_display_value_string;
 
   PR_add_plugin_type(plugin_type);

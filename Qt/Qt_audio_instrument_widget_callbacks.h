@@ -1217,11 +1217,18 @@ public:
           PLUGIN_set_effect_from_name(plugin, change.name.toUtf8().constData(), native_value, EFFECT_FORMAT_NATIVE);
         }
 
-        for (const radium::llm::FxInstrumentChange &change : instrument_changes)
+        for (const radium::llm::FxInstrumentChange &change : instrument_changes){
+          float value = change.value_is_native ? change.value_native : change.value_scaled;
+          if (!change.value_is_native && change.value_is_natural){
+            float converted = value;
+            if (PLUGIN_get_effect_scaled_value_from_natural(plugin, change.effect_num, change.value_natural, &converted))
+              value = converted;
+          }
           PLUGIN_set_effect_value(plugin, -1, change.effect_num,
-                                  change.value_is_native ? change.value_native : change.value_scaled,
+                                  value,
                                   STORE_VALUE, FX_single,
                                   change.value_is_native ? EFFECT_FORMAT_NATIVE : EFFECT_FORMAT_SCALED);
+        }
 
         GFX_update_instrument_widget(patch);
 
@@ -1311,8 +1318,19 @@ public:
           if (target_plugin == NULL)
             return false;
 
+          const int effect_num = PLUGIN_get_effect_num_from_name(target_plugin, effect_name.constData());
+          radium::llm::FxModulation resolved_modulation = modulation;
+          if (modulation.bounds_are_natural && effect_num >= 0){
+            float converted = 0.0f;
+            if (modulation.has_min_natural
+                && PLUGIN_get_effect_scaled_value_from_natural(target_plugin, effect_num, modulation.min_natural, &converted))
+              resolved_modulation.min_scaled = converted;
+            if (modulation.has_max_natural
+                && PLUGIN_get_effect_scaled_value_from_natural(target_plugin, effect_num, modulation.max_natural, &converted))
+              resolved_modulation.max_scaled = converted;
+          }
+
           if (modulation.action == radium::llm::FxModulation::REMOVE){
-            const int effect_num = PLUGIN_get_effect_num_from_name(target_plugin, effect_name.constData());
             struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(target_patch, effect_num) : NULL;
 
             removeModulator(target_patch->id, effect_name.constData());
@@ -1327,11 +1345,10 @@ public:
           }
 
           if (modulation.action == radium::llm::FxModulation::REPLACE){
-            const int effect_num = PLUGIN_get_effect_num_from_name(target_plugin, effect_name.constData());
             struct Patch *modulator_patch = effect_num >= 0 ? MODULATOR_get_modulator_patch(target_patch, effect_num) : NULL;
 
             if (modulator_patch != NULL){
-              set_modulator_parameters(modulator_patch->id, modulation, false);
+              set_modulator_parameters(modulator_patch->id, resolved_modulation, false);
               continue;
             }
 
@@ -1343,7 +1360,7 @@ public:
           if (!isLegalInstrument(modulator_id))
             return false;
 
-          set_modulator_parameters(modulator_id, modulation, true);
+          set_modulator_parameters(modulator_id, resolved_modulation, true);
           addModulator(target_patch->id, effect_name.constData(), modulator_id);
         }
 

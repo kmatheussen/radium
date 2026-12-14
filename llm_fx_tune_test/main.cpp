@@ -347,6 +347,8 @@ static void test_natural_ranges(void)
 			const FxInstrumentChange &change = parsed.instrument_changes[0];
 			const float expected_scaled = (1.0f + 6.99f) / (6.99f + 6.99f);
 			check(!change.value_is_native, "natural-valued controls apply through the scaled converter");
+			check(change.value_is_natural && change.value_natural == 1.0f,
+			      "the parsed natural value is retained for the plugin's converter");
 			check(std::fabs(change.value_scaled - expected_scaled) < 0.00001f,
 			      "+1 note converts to the exact normalized position (not 0.541667)");
 			check(change.unit == "notes", "the natural unit is kept for the summary");

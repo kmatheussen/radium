@@ -135,6 +135,24 @@ static const char *get_timeskew_effect_name(const struct SoundPlugin *plugin, in
     return "Report latency, skew > 0";
 }
 
+static bool get_timeskew_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL
+     || effect_num != 0)
+    return false;
+
+  Data *data = (Data*)plugin->data;
+  if(!isfinite(data->timeskew)
+     || data->timeskew < TIMESKEW_MIN - 0.001f || data->timeskew > TIMESKEW_MAX + 0.001f)
+    return false;
+
+  *min_value = TIMESKEW_MIN;
+  *max_value = TIMESKEW_MAX;
+  *current_value = data->timeskew;
+  if(unit != NULL && unit_buffer_size > 0)
+    snprintf(unit, unit_buffer_size, "ms");
+  return true;
+}
+
 static void get_timeskew_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   Data *data = (Data*)plugin->data;
   if (effect_num==0)
@@ -169,6 +187,7 @@ void create_timeskew_plugin(void){
     
     timeskew_type.set_effect_value = set_timeskew_effect_value;
     timeskew_type.get_effect_value = get_timeskew_effect_value;
+    timeskew_type.get_effect_natural_range = get_timeskew_natural_range;
     timeskew_type.get_display_value_string = get_timeskew_display_value_string;
     
     timeskew_type.RT_process               = RT_pipeskew_process;

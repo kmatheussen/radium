@@ -1306,6 +1306,98 @@ static float get_effect_value(struct SoundPlugin *plugin, int effect_num, enum V
   return value;
 }
 
+static bool get_modulator_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL)
+    return false;
+
+  const Modulator *modulator = static_cast<Modulator*>(plugin->data);
+  float min_natural;
+  float max_natural;
+  float current_natural;
+  const char *unit_text = "";
+
+  switch(effect_num){
+  case EFF_MULTIPLIER_NUMERATOR:
+    min_natural = 1.0f;
+    max_natural = MAX_MULTIPLIER_NUMERATOR;
+    current_natural = modulator->_parms.tempo_numerator;
+    break;
+  case EFF_MULTIPLIER_DENOMINATOR:
+    min_natural = 1.0f;
+    max_natural = MAX_MULTIPLIER_DENOMINATOR;
+    current_natural = modulator->_parms.tempo_denominator;
+    break;
+  case EFF_PHASE_SHIFT:
+    min_natural = 0.0f;
+    max_natural = 1.0f;
+    current_natural = modulator->_parms.phase_shift;
+    break;
+  case EFF_MIN:
+    min_natural = 0.0f;
+    max_natural = 1.0f;
+    current_natural = modulator->_parms.min;
+    break;
+  case EFF_MAX:
+    min_natural = 0.0f;
+    max_natural = 1.0f;
+    current_natural = modulator->_parms.max;
+    break;
+  case EFF_MANUAL_INPUT:
+    min_natural = 0.0f;
+    max_natural = 1.0f;
+    current_natural = modulator->get_manual_parameter_input();
+    break;
+  case EFF_ATTACK:
+    min_natural = 0.0f;
+    max_natural = MAX_ATTACK;
+    current_natural = modulator->RT_get_attack();
+    unit_text = "ms";
+    break;
+  case EFF_RELEASE:
+    min_natural = 0.0f;
+    max_natural = MAX_RELEASE;
+    current_natural = modulator->RT_get_release();
+    unit_text = "ms";
+    break;
+  default:
+    return false;
+  }
+
+  if(!isfinite(min_natural) || !isfinite(max_natural) || !isfinite(current_natural)
+     || !(min_natural < max_natural)
+     || current_natural < min_natural - 0.001f || current_natural > max_natural + 0.001f)
+    return false;
+
+  *min_value = min_natural;
+  *max_value = max_natural;
+  *current_value = current_natural;
+  if(unit != NULL && unit_buffer_size > 0)
+    snprintf(unit, unit_buffer_size, "%s", unit_text);
+  return true;
+}
+
+static bool get_modulator_scaled_value_from_natural(SoundPlugin *plugin, int effect_num, float natural_value, float *scaled_value){
+  if(plugin == NULL || plugin->data == NULL || scaled_value == NULL)
+    return false;
+
+  switch(effect_num){
+  case EFF_MULTIPLIER_NUMERATOR:
+    *scaled_value = scale(natural_value, 1.0f, MAX_MULTIPLIER_NUMERATOR + 0.99f, 0.0f, 1.0f);
+    return true;
+  case EFF_MULTIPLIER_DENOMINATOR:
+    *scaled_value = scale(natural_value, 1.0f, MAX_MULTIPLIER_DENOMINATOR + 0.99f, 0.0f, 1.0f);
+    return true;
+  case EFF_ATTACK:
+    *scaled_value = sqrtf(R_BOUNDARIES(0.0f, natural_value, (float)MAX_ATTACK) / (float)MAX_ATTACK);
+    return true;
+  case EFF_RELEASE:
+    *scaled_value = sqrtf(R_BOUNDARIES(0.0f, natural_value, (float)MAX_RELEASE) / (float)MAX_RELEASE);
+    return true;
+  default:
+    return false;
+  }
+}
+
 static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   const Modulator *modulator = static_cast<Modulator*>(plugin->data);
 
@@ -1616,6 +1708,8 @@ void create_modulator_plugin(void){
   */
   plugin_type->set_effect_value = set_effect_value;
   plugin_type->get_effect_value = get_effect_value;
+  plugin_type->get_effect_natural_range = get_modulator_natural_range;
+  plugin_type->get_effect_scaled_value_from_natural = get_modulator_scaled_value_from_natural;
   plugin_type->get_display_value_string = get_display_value_string;
 
   plugin_type->gui_is_visible = gui_is_visible;

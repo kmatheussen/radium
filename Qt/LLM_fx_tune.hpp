@@ -81,8 +81,9 @@ enum FxInstrumentParamFormat
 // optional metadata fall back to normalized 0..1 values.
 //
 // The natural value is always in the unit the plugin displays (notes, cents,
-// ms, Hz, %) and maps linearly onto the normalized 0..1 position. The
-// internal native value is deliberately not exposed to the model.
+// ms, Hz, %). It maps linearly onto the normalized 0..1 position unless the
+// plugin supplies get_effect_scaled_value_from_natural for a nonlinear scale.
+// The internal native value is deliberately not exposed to the model.
 struct FxInstrumentParamState
 {
 	int effect_num = -1;
@@ -284,6 +285,11 @@ struct FxInstrumentChange
 	bool value_is_native = false;
 	float old_value_native = 0.0f;
 	float value_native = 0.0f;
+	// True for a natural-range control whose plugin supplies a nonlinear
+	// natural->scaled converter. value_natural is then applied through that
+	// converter by the host; value_scaled remains the linear fallback.
+	bool value_is_natural = false;
+	float value_natural = 0.0f;
 	QString unit;
 	// The plugin's own value texts ("170", "35.00", "On"), when the host read
 	// them; used for the summaries so they read like the plugin's UI.
@@ -3264,8 +3270,10 @@ static inline FxParseResult parse_fx_response(const QString &raw,
 		change.old_value_scaled = param->current_scaled;
 		change.value_scaled = value_scaled;
 		change.value_is_native = apply_native;
+		change.value_is_natural = has_range && !apply_native;
 		change.old_value_native = param->current_native;
 		change.value_native = (float)new_value;
+		change.value_natural = (float)new_value;
 		change.unit = param->unit;
 
 		// The plugin's own value text before the change. It is used by the

@@ -341,6 +341,54 @@ static float get_effect_value(struct SoundPlugin *plugin, int effect_num, enum V
   return 0.0f;
 }
 
+static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float *min_value, float *max_value, float *current_value, char *unit, int unit_buffer_size){
+  if(plugin == NULL || plugin->data == NULL || min_value == NULL || max_value == NULL || current_value == NULL)
+    return false;
+
+  Data *data = (Data*)plugin->data;
+  float min_natural;
+  float max_natural;
+  float current_natural;
+  const char *unit_text = "";
+
+  switch(effect_num){
+  case EFF_PITCH:
+    if(!(data->pitch_range > 0.0f))
+      return false;
+    min_natural = -data->pitch_range;
+    max_natural = data->pitch_range;
+    current_natural = scale(data->pitch, 0.0f, 16383.0f, -data->pitch_range, data->pitch_range);
+    unit_text = "semitones";
+    break;
+  case EFF_PITCH_RANGE:
+    min_natural = 1.0f;
+    max_natural = 48.0f;
+    current_natural = data->pitch_range;
+    unit_text = "semitones";
+    break;
+  case EFF_MODULATION:
+    min_natural = 0.0f;
+    max_natural = 127.0f;
+    current_natural = data->modulation;
+    unit_text = "CC";
+    break;
+  default:
+    return false;
+  }
+
+  if(!isfinite(min_natural) || !isfinite(max_natural) || !isfinite(current_natural)
+     || !(min_natural < max_natural)
+     || current_natural < min_natural - 0.001f || current_natural > max_natural + 0.001f)
+    return false;
+
+  *min_value = min_natural;
+  *max_value = max_natural;
+  *current_value = current_natural;
+  if(unit != NULL && unit_buffer_size > 0)
+    snprintf(unit, unit_buffer_size, "%s", unit_text);
+  return true;
+}
+
 static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
   Data *data = (Data*)plugin->data;
   //int val;
@@ -671,6 +719,7 @@ void create_fluidsynth_plugin(void){
     
     plugin_type.set_effect_value = set_effect_value;
     plugin_type.get_effect_value = get_effect_value;
+    plugin_type.get_effect_natural_range = get_effect_natural_range;
     plugin_type.get_display_value_string = get_display_value_string;
     
     plugin_type.recreate_from_state = recreate_from_state;

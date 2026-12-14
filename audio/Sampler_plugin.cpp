@@ -3491,6 +3491,73 @@ static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float 
     current_natural = data->p.r;
     unit_text = "ms";
     break;
+  case EFF_S:
+    min_natural = MIN_DB;
+    max_natural = 0.0f;
+    current_natural = R_BOUNDARIES((float)MIN_DB, gain2db(data->p.s), 0.0f);
+    unit_text = "dB";
+    break;
+  case EFF_CROSSFADE_LENGTH:
+    min_natural = 0.0f;
+    max_natural = (float)MAX_CROSSFADE_LENGTH;
+    current_natural = (float)safe_int_read(&data->p.crossfade_length);
+    unit_text = "samples";
+    break;
+  case EFF_LOOP_START:
+  case EFF_LOOP_END:
+    {
+      Sample &sample = data->samples[0];
+      if(sample.sound == NULL || sample.num_frames <= 0)
+        return false;
+      LoopData loop_data(sample, data->p.loop_start_was_set_last);
+      min_natural = 0.0f;
+      max_natural = (float)sample.num_frames;
+      current_natural = (float)(effect_num == EFF_LOOP_START ? loop_data._start : loop_data._end);
+      unit_text = "samples";
+      break;
+    }
+  case EFF_GRAN_coarse_stretch:
+    min_natural = MIN_stretch;
+    max_natural = MAX_stretch;
+    current_natural = (float)gran_get_coarse_stretch(data);
+    unit_text = "X";
+    break;
+  case EFF_GRAN_fine_stretch:
+    min_natural = MIN_fine_stretch;
+    max_natural = MAX_fine_stretch;
+    current_natural = (float)gran_get_fine_stretch(data);
+    unit_text = "X";
+    break;
+  case EFF_GRAN_overlap:
+    min_natural = MIN_overlap;
+    max_natural = MAX_overlap;
+    current_natural = (float)gran_get_overlap(data);
+    unit_text = "X";
+    break;
+  case EFF_GRAN_length:
+    min_natural = MIN_length;
+    max_natural = MAX_length;
+    current_natural = (float)gran_get_length(data);
+    unit_text = "ms";
+    break;
+  case EFF_GRAN_ramp:
+    min_natural = 0.0f;
+    max_natural = 100.0f * (float)MAX_ramp;
+    current_natural = 100.0f * (float)gran_get_ramp(data);
+    unit_text = "%";
+    break;
+  case EFF_GRAN_jitter:
+    min_natural = 0.0f;
+    max_natural = 100.0f * (float)MAX_jitter;
+    current_natural = 100.0f * (float)gran_get_jitter(data);
+    unit_text = "%";
+    break;
+  case EFF_GRAN_volume:
+    min_natural = MIN_volume;
+    max_natural = MAX_volume;
+    current_natural = gran_get_volume(data);
+    unit_text = "dB";
+    break;
   default:
     return false;
   }
@@ -3506,6 +3573,60 @@ static bool get_effect_natural_range(SoundPlugin *plugin, int effect_num, float 
   if(unit != NULL && unit_buffer_size > 0)
     snprintf(unit, unit_buffer_size, "%s", unit_text);
   return true;
+}
+
+static bool get_effect_scaled_value_from_natural(SoundPlugin *plugin, int effect_num, float natural_value, float *scaled_value){
+  if(plugin == NULL || plugin->data == NULL || scaled_value == NULL
+     || effect_num < 0 || effect_num >= EFF_NUM_EFFECTS)
+    return false;
+
+  switch(effect_num){
+  case EFF_S:
+    {
+      const float db = R_BOUNDARIES((float)MIN_DB, natural_value, 0.0f);
+      const float gain = db2gain(db);
+      *scaled_value = scale(gain, 0.0f, MAX_S, 0.0f, 1.0f);
+      return true;
+    }
+  case EFF_CROSSFADE_LENGTH:
+    {
+      double normalized = (double)natural_value / (double)MAX_CROSSFADE_LENGTH;
+      if(normalized < 0.0)
+        normalized = 0.0;
+      if(normalized > 1.0)
+        normalized = 1.0;
+      *scaled_value = (float)pow(normalized, 1.0 / 4.0);
+      return true;
+    }
+  case EFF_GRAN_coarse_stretch:
+    {
+      double stretch = natural_value;
+      if(stretch < MIN_stretch)
+        stretch = MIN_stretch;
+      if(stretch > MAX_stretch)
+        stretch = MAX_stretch;
+      if(stretch < 1.0)
+        *scaled_value = (float)scale_double(1.0 / stretch, 1.0, MAX_stretch, 0.5, 0.0);
+      else
+        *scaled_value = (float)scale_double(stretch, 1.0, MAX_stretch, 0.5, 1.0);
+      return true;
+    }
+  case EFF_GRAN_fine_stretch:
+    {
+      double stretch = natural_value;
+      if(stretch < MIN_fine_stretch)
+        stretch = MIN_fine_stretch;
+      if(stretch > MAX_fine_stretch)
+        stretch = MAX_fine_stretch;
+      if(stretch < 1.0)
+        *scaled_value = (float)scale_double(1.0 / stretch, 1.0, MAX_fine_stretch, 0.5, 0.0);
+      else
+        *scaled_value = (float)scale_double(stretch, 1.0, MAX_fine_stretch, 0.5, 1.0);
+      return true;
+    }
+  default:
+    return false;
+  }
 }
 
 static void get_display_value_string(SoundPlugin *plugin, int effect_num, char *buffer, int buffersize){
@@ -4926,6 +5047,7 @@ static void init_plugin_type(void){
  plugin_type.get_effect_value = get_effect_value;
  plugin_type.get_display_value_string = get_display_value_string;
  plugin_type.get_effect_natural_range = get_effect_natural_range;
+ plugin_type.get_effect_scaled_value_from_natural = get_effect_scaled_value_from_natural;
    
  plugin_type.gui_is_visible = gui_is_visible;
  plugin_type.show_gui = show_gui;

@@ -1864,10 +1864,9 @@ public slots:
 
   void show_llm_command_help(const QString &help_text)
   {
-    QString one_line = help_text;
-    one_line.replace('\n', QStringLiteral("  "));
-    llm_status->setText(one_line.simplified());
-    llm_status->setToolTip(help_text);
+    QString html = help_text.toHtmlEscaped();
+    html.replace("\n", "<br>");
+    addMessage(html.toUtf8().constData());
   }
 
   // Shows the failure message in the status label, and pops up a proper
