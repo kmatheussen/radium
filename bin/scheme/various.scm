@@ -717,6 +717,7 @@
 
 
 (<declare-variable> get-delete-all-pauses-menu-entry) ;; in sequencer.scm
+(<declare-variable> get-unique-editor-block-name) ;; in sequencer.scm
 (<declare-variable> *show-transport-bar*) ;; in transport_buttons.scm
 (<declare-variable> set-show-playlist-transport-bar!) ;; in transport_buttons.scm
 
@@ -760,8 +761,28 @@
           (lambda (color)
             (<ra> :set-block-color color blocknum)))))
 
+(define (get-blocknum-under-mouse-for-duplicate-block)
+  (define blocknum (<ra> :get-curr-editor-block-under-mouse-for-sequencer))
+  (if (>= blocknum 0)
+      blocknum
+      (<ra> :current-block)))
+
+(delafina (duplicate-block :blocknum (get-blocknum-under-mouse-for-duplicate-block))
+  (when (and blocknum
+             (>= blocknum 0))
+    (define new-name (get-unique-editor-block-name (<ra> :get-block-name blocknum)))
+    (undo-block
+     (lambda ()
+       (<ra> :select-block blocknum)
+       (<ra> :copy-block)
+       (define new-blocknum (<ra> :append-block))
+       (<ra> :select-block new-blocknum)
+       (<ra> :paste-block)
+       (<ra> :set-block-name new-name new-blocknum)))))
+
 (define (get-blocklist-popup-menu-entries)
   (define blocknum (<ra> :current-block))
+  (define block-under-mouse (<ra> :get-curr-editor-block-under-mouse-for-sequencer))
 
   (define (get-block-entries)
     (list
@@ -782,6 +803,12 @@
      
      "Delete"
      ra:delete-block
+     
+     (list "Duplicate"
+           :enabled (>= block-under-mouse 0)
+           :shortcut duplicate-block
+           (lambda ()
+             (duplicate-block block-under-mouse)))
      
      "-------Editor blocks"
 
