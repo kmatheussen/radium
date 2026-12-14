@@ -231,6 +231,10 @@ namespace{
 
       painter.drawPixmap(0, 0, _pixmap);
 
+	// Don't rely on the default palette color: in dark mode it is white,
+	// which is hard to read on top of the fixed background image.
+	painter.setPen(QPen(QColor("#000000")));
+
       float border = height() / 30.0;
 
       QFont bold_font;

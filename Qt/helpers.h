@@ -600,6 +600,27 @@ static inline bool set_window_parent_andor_flags(QWidget *window, QWidget *paren
       
     } else if (modality != radium::NOT_MODAL)
       force_modal=true; // Qt::Tool doesn't work for levels larger than 1 (it doesn't work if the parent is a Qt::Tool window), so we work around it by using modal windows. Modal windows seems to always be on top of parent window.
+#if defined(FOR_MACOSX)
+    else if (parent != NULL && parent != window && !only_set_flags)
+    {
+      QWidget *parent_window = parent->window();
+
+      if (parent_window->windowFlags() & Qt::Tool)
+      {
+        if (get_oldest_parent(parent_window) == g_main_window)
+        {
+          // A non-modal child of a tool window is not guaranteed to stay on
+          // top on macOS, and Qt::Tool does not work when the parent is
+          // already a tool window. Promote the parent to the main window so
+          // the child becomes a regular first-level tool window instead.
+          // This fixes, for example, the plugin manager opening behind the
+          // mixer window when the mixer is a child of the main window.
+          parent = g_main_window;
+          f = Qt::Window | Qt::Tool | DEFAULT_WINDOW_FLAGS;
+        }
+      }
+    }
+#endif
   }
 
 
