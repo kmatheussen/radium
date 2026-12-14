@@ -193,6 +193,7 @@ class MyScene : public QGraphicsScene ,public radium::MouseCycleFix {
 
   QPointF _start_mouse_pos;
   bool _mouse_has_moved;
+  bool _chips_have_been_dragged = false;
   
   QRubberBand *_rubber_band = NULL;
   
@@ -567,6 +568,13 @@ static void move_moving_chips(MyScene *myscene, float mouse_x, float mouse_y){
     float x = mouse_x + chip->_moving_x_offset;
     float y = mouse_y + chip->_moving_y_offset;
     chip->setPos(x,y);
+
+    if (!myscene->_chips_have_been_dragged) {
+      int start_slot_x = get_slot_x(chip->_moving_start_pos.x()+chip_width/2);
+      int start_slot_y = get_slot_y(chip->_moving_start_pos.y()+chip_height/2);
+      if (get_chip_slot_x(chip) != start_slot_x || get_chip_slot_y(chip) != start_slot_y)
+        myscene->_chips_have_been_dragged = true;
+    }
   }
 
   //printf("size: %d\n",(int)myscene->_moving_chips.size());
@@ -833,12 +841,7 @@ static bool stop_moving_chips(MyScene *myscene, bool is_ctrl_clicking, const QPo
 
   myscene->_moving_chips.clear();
 
-  if (has_updated)
-    return true;
-  else if (myscene->_start_mouse_pos != QCursor::pos())
-    return true;
-  else
-    return false;
+  return has_updated || myscene->_chips_have_been_dragged;
 }
 
 Chip *MW_get_chip_at(float x, float y, const Chip *except){
@@ -1908,6 +1911,7 @@ bool MyScene::fix_mousePressEvent(radium::MouseCycleEvent &event){
   //printf("  1. MousePress. Ctrl-clicking: %d\n", g_is_ctrl_clicking_this_cycle);
   
   _mouse_has_moved = false;
+  _chips_have_been_dragged = false;
   
   if (g_is_pressed==true)
     return true;
@@ -2355,7 +2359,7 @@ bool MyScene::fix_mouseReleaseEvent(radium::MouseCycleEvent &event){
       chip_is_under = true;
     }
     
-    if(chip_is_under==false && !MOUSE_CYCLE_has_moved()){
+    if(chip_is_under==false){
 
       if (SuperConnection::get_current_connection() != NULL) {
         mouserelease_show_connection_popup(SuperConnection::get_current_connection());
