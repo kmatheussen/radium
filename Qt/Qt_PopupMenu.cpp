@@ -710,6 +710,18 @@ static void schedule_flush_pending_menu_callbacks(void)
     return new ClickableAction(text, shortcut, shortcut_width, is_first, is_last, is_permanent, callbacker);
   }
 
+  static void clear_hovered_menu_entry(void)
+  {
+    QWidget *old = g_last_hovered_widget.data();
+
+    g_last_hovered_menu_entry_guinum = -1;
+    g_last_hovered_widget = NULL;
+    g_last_hovered_myaction = NULL;
+
+    if (old != NULL)
+      old->update();
+  }
+
   
   
   // Seems like it's impossible to make Qt behave non-irritating when you have separators and are trying to click the separator (this happens because the previous hovered action is still shown as hovered, which is nice, but irritating since nothing happens to it when clicking).
@@ -1522,6 +1534,20 @@ static void schedule_auto_open_search_result_path(void);
 			g_main_menu_bar_right->setActiveAction(NULL);
 	}
 
+	void update_current_action_visuals(void)
+	{
+		// The entry widgets paint the current-entry marker based on the menu's active action, so
+		// repaint the widget of the previous current entry when the current entry changes.
+		QAction *current = activeAction();
+
+		if (current != _last_current_action) {
+			MyQAction *previous = dynamic_cast<MyQAction*>(_last_current_action.data());
+			if (previous != NULL && previous->_widget != NULL)
+				previous->_widget->update();
+			_last_current_action = current;
+		}
+	}
+
 	void mouseMoveEvent(QMouseEvent *event) override
 	{
 		_mouse_has_moved = true;
@@ -1779,6 +1805,7 @@ static void schedule_auto_open_search_result_path(void);
   
     void 	aboutToHide(){
       setclosed();
+      clear_hovered_menu_entry();
     }
     void 	aboutToShow(){
       setopen();
@@ -1814,27 +1841,13 @@ static void schedule_auto_open_search_result_path(void);
     // current entry is highlighted, also in sub menus.
     void hovered(QAction *action)
     {
-      // The entry widgets paint the current-entry marker based on the menu's active action, so
-      // repaint the widget of the previous current entry when the current entry changes.
-      QAction *current = activeAction();
-
-      if (current != _last_current_action) {
-        MyQAction *previous = dynamic_cast<MyQAction*>(_last_current_action.data());
-        if (previous != NULL && previous->_widget != NULL)
-          previous->_widget->update();
-        _last_current_action = current;
-      }
+      update_current_action_visuals();
 
       MyQAction *myaction = dynamic_cast<MyQAction*>(action);
 
       if (myaction == NULL)
       {
-        if (g_last_hovered_widget.data() != NULL)
-          g_last_hovered_widget->update();
-
-        g_last_hovered_menu_entry_guinum = -1;
-        g_last_hovered_widget = NULL;
-        g_last_hovered_myaction = NULL;
+        clear_hovered_menu_entry();
 
         return;
       }
@@ -2049,7 +2062,13 @@ static void schedule_auto_open_search_result_path(void);
     }
 
     void mousePressEvent(QMouseEvent *event) override{
-      //printf("MOUSEPRESS. Last hovered: %d - %d\n", (int)_my_last_hovered_menu_entry_guinum, (int)g_last_hovered_menu_entry_guinum);
+      const QPoint pos = mapFromGlobal(event->globalPosition().toPoint());
+
+      if (!rect().contains(pos)) {
+        clear_hovered_menu_entry();
+        MyQMenu::mousePressEvent(event);
+        return;
+      }
 
       MyQAction *myaction = g_last_hovered_myaction.data();
       
@@ -2082,25 +2101,8 @@ static void schedule_auto_open_search_result_path(void);
     }
     */
 
-    int64_t _my_last_hovered_menu_entry_guinum = -1;
-    
     void leaveEvent(QEvent *event) override {
-      if (g_last_hovered_menu_entry_guinum != _my_last_hovered_menu_entry_guinum){
-        QWidget *old = g_last_hovered_widget;
-        
-        //printf("  Leave event: %d\n", (int)g_last_hovered_menu_entry_guinum);
-        
-        g_last_hovered_menu_entry_guinum = -1;
-        _my_last_hovered_menu_entry_guinum = -1;
-        
-        g_last_hovered_widget = NULL;
-
-        g_last_hovered_myaction = NULL;
-                  
-        if(old!=NULL)
-          old->update();
-        //updateWidgetRecursively(this);
-      }
+      clear_hovered_menu_entry();
     }
 
 
@@ -2866,7 +2868,7 @@ void GFX_HoverMenuEntry(int entryid){
     
   } else {
 
-    g_last_hovered_menu_entry_guinum = -1;
+    clear_hovered_menu_entry();
     
   }
 }
