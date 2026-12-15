@@ -26,6 +26,7 @@
 #include "OS_disk_proc.h"
 #include "placement_proc.h"
 #include "tempos_proc.h"
+#include "LPB_proc.h"
 #include "block_insert_proc.h"
 #include "undo.h"
 #include "undo_block_insertdelete_proc.h"
@@ -78,6 +79,7 @@ static void save_block_patches(const struct Blocks *block){
   {
     hash_t *state = PATCHES_get_state(&v, true);
     HASH_put_int(state, "main_bpm", root->tempo);
+    HASH_put_int(state, "main_lpb", root->lpb);
     HASH_save(state, dc.file);
   }
   g_embed_samples = org_embed_samples;
@@ -565,16 +567,30 @@ static void remap_block_patch_ids(struct Blocks *block, const QHash<instrument_t
   }
 }
 
-static void maybe_add_main_bpm_to_imported_block(struct Blocks *block, int main_bpm){
+static bool maybe_add_main_bpm_to_imported_block(struct Blocks *block, int main_bpm){
   if (main_bpm <= 1 || main_bpm == root->tempo)
-    return;
+    return false;
 
   for(struct Tempos *tempo = block->tempos ; tempo != NULL ; tempo = NextTempo(tempo))
     if (tempo->l.p.line == 0)
-      return;
+      return false;
 
   Place place = p_Create(0,0,1);
   SetTempo(block, &place, main_bpm, LOGTYPE_HOLD);
+  return true;
+}
+
+static bool maybe_add_main_lpb_to_imported_block(struct Blocks *block, int main_lpb){
+  if (main_lpb <= 0 || main_lpb == root->lpb)
+    return false;
+
+  for(struct LPBs *lpb = block->lpbs ; lpb != NULL ; lpb = NextLPB(lpb))
+    if (lpb->l.p.line == 0)
+      return false;
+
+  Place place = p_Create(0,0,1);
+  SetLPB(block, &place, main_lpb);
+  return true;
 }
   
 
@@ -623,6 +639,7 @@ void LoadBlockFromDisk(filepath_t filename){
 
   hash_t *patches_state = NULL;
   int main_bpm = -1;
+  int main_lpb = -1;
 
   QHash<instrument_t, struct Patch*> existing_by_old_id;
   QHash<instrument_t, bool> use_existing;
@@ -660,6 +677,9 @@ void LoadBlockFromDisk(filepath_t filename){
 
   if (patches_state != NULL && HASH_has_key(patches_state, "main_bpm"))
     main_bpm = HASH_get_int(patches_state, "main_bpm");
+
+  if (patches_state != NULL && HASH_has_key(patches_state, "main_lpb"))
+    main_lpb = HASH_get_int(patches_state, "main_lpb");
 
   DC_Next();  
   if (dc.success==false){
@@ -725,9 +745,20 @@ void LoadBlockFromDisk(filepath_t filename){
 
         DLoadBlocks(root, block, false);
 
-        maybe_add_main_bpm_to_imported_block(block, main_bpm);
+        bool made_bpm_entry = maybe_add_main_bpm_to_imported_block(block, main_bpm);
+        bool made_lpb_entry = maybe_add_main_lpb_to_imported_block(block, main_lpb);
+
+        bool show_bpm_track = made_bpm_entry && !window->show_bpm_track;
+        bool show_lpb_track = made_lpb_entry && !window->show_lpb_track;
+        if (show_bpm_track)
+          window->show_bpm_track = true;
+        if (show_lpb_track)
+          window->show_lpb_track = true;
 
         DLoadWBlocks(root, window, wblock, false);
+
+        if (show_bpm_track || show_lpb_track)
+          UpdateAllWBlockCoordinates(window);
 
         DLoadAudioInstrumentForBlock(block);
 
