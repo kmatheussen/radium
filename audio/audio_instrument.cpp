@@ -1087,13 +1087,10 @@ bool AUDIO_maybe_warn_about_automating_bus_onoff(const struct Patch *patch, cons
   return false;
 }
 
-static void dload_audio_instrument_block(struct Blocks *block){
-  struct Tracks *track = block->tracks;
+static void dload_audio_instrument_track(struct Tracks *track, const struct Blocks *block){
+  struct Patch *patch = track->patch;
 
-  while(track!=NULL){
-    struct Patch *patch = track->patch;
-
-    if (patch!=NULL && patch->instrument == get_audio_instrument()) {
+  if (patch!=NULL && patch->instrument == get_audio_instrument()) {
         
       QVector<struct FXs*> to_remove;
         
@@ -1145,8 +1142,14 @@ static void dload_audio_instrument_block(struct Blocks *block){
       for(struct FXs *fxs : to_remove){
         VECTOR_remove(&track->fxs, fxs);
       }
-    }
-    
+  }
+}
+
+static void dload_audio_instrument_block(struct Blocks *block){
+  struct Tracks *track = block->tracks;
+
+  while(track!=NULL){
+    dload_audio_instrument_track(track, block);
     track = NextTrack(track);
   }
 }
@@ -1155,6 +1158,12 @@ void DLoadAudioInstrumentForBlock(struct Blocks *block){
   R_ASSERT_RETURN_IF_FALSE(block!=NULL);
 
   dload_audio_instrument_block(block);
+}
+
+void DLoadAudioInstrumentForTrack(struct Tracks *track){
+  R_ASSERT_RETURN_IF_FALSE(track!=NULL);
+
+  dload_audio_instrument_track(track, root->song->tracker_windows->wblock->block);
 }
 
 void DLoadAudioInstrument(struct Root *newroot, struct Song *song){

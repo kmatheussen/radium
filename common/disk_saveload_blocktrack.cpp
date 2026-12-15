@@ -87,17 +87,15 @@ static void save_track_patches(const struct Tracks *track){
   vector_t v = {};
 
   add_track_patches(&v, track);
-  
-  hash_t *state = PATCHES_get_state(&v, true);
-  HASH_save(state, dc.file);
-}
 
-static void remove_all_patches_and_fxs_from_track(struct Tracks *track){
-  if (track->patch != NULL)
-    track->patch->id = make_instrument(-1);
-  
-  vector_t fxs = {};
-  track->fxs = fxs;
+  // Track files should be self-contained, so embed samples in them.
+  bool org_embed_samples = g_embed_samples;
+  g_embed_samples = true;
+  {
+    hash_t *state = PATCHES_get_state(&v, true);
+    HASH_save(state, dc.file);
+  }
+  g_embed_samples = org_embed_samples;
 }
 
 static bool parse_permanent_patch_string(const char *permanent_patch, bool *is_main, int *bus_num){
@@ -512,54 +510,57 @@ static void create_patches_from_state(hash_t *patches_state,
     create_patch_from_state(HASH_get_hash_at(patches_state, "patch", i), patch_id_mapper, existing_by_old_id, use_existing);
 }
 
+static void remap_track_patch_ids(struct Tracks *track, const QHash<instrument_t, instrument_t> &patch_id_mapper){
+  bool track_patch_is_valid = false;
+
+  if (track->patch != NULL && track->patch->id.id != -1){
+    instrument_t old_id = track->patch->id;
+    if (patch_id_mapper.contains(old_id)){
+      track->patch->id = patch_id_mapper[old_id];
+      track_patch_is_valid = track->patch->id.id != -1;
+    } else {
+      track->patch->id = make_instrument(-1);
+    }
+  }
+
+  if (track->patch == NULL)
+    track_patch_is_valid = false;
+
+  QVector<struct FXs*> to_remove;
+
+  VECTOR_FOR_EACH(struct FXs *, fxs, &track->fxs){
+    if (fxs->fx == NULL || fxs->fx->patch == NULL){
+      to_remove.push_back(fxs);
+      continue;
+    }
+
+    instrument_t old_id = fxs->fx->patch->id;
+
+    if (old_id.id == -1){
+      // Special value: use the track's instrument.
+      if (!track_patch_is_valid)
+        to_remove.push_back(fxs);
+      continue;
+    }
+
+    if (patch_id_mapper.contains(old_id)){
+      fxs->fx->patch->id = patch_id_mapper[old_id];
+      if (fxs->fx->patch->id.id == -1)
+        to_remove.push_back(fxs);
+    } else {
+      to_remove.push_back(fxs);
+    }
+  }END_VECTOR_FOR_EACH;
+
+  for(struct FXs *fxs : to_remove)
+    VECTOR_remove(&track->fxs, fxs);
+}
+
 static void remap_block_patch_ids(struct Blocks *block, const QHash<instrument_t, instrument_t> &patch_id_mapper){
   struct Tracks *track = block->tracks;
 
   while(track!=NULL){
-    bool track_patch_is_valid = false;
-
-    if (track->patch != NULL && track->patch->id.id != -1){
-      instrument_t old_id = track->patch->id;
-      if (patch_id_mapper.contains(old_id)){
-        track->patch->id = patch_id_mapper[old_id];
-        track_patch_is_valid = track->patch->id.id != -1;
-      } else {
-        track->patch->id = make_instrument(-1);
-      }
-    }
-
-    if (track->patch == NULL)
-      track_patch_is_valid = false;
-
-    QVector<struct FXs*> to_remove;
-
-    VECTOR_FOR_EACH(struct FXs *, fxs, &track->fxs){
-      if (fxs->fx == NULL || fxs->fx->patch == NULL){
-        to_remove.push_back(fxs);
-        continue;
-      }
-
-      instrument_t old_id = fxs->fx->patch->id;
-
-      if (old_id.id == -1){
-        // Special value: use the track's instrument.
-        if (!track_patch_is_valid)
-          to_remove.push_back(fxs);
-        continue;
-      }
-
-      if (patch_id_mapper.contains(old_id)){
-        fxs->fx->patch->id = patch_id_mapper[old_id];
-        if (fxs->fx->patch->id.id == -1)
-          to_remove.push_back(fxs);
-      } else {
-        to_remove.push_back(fxs);
-      }
-    }END_VECTOR_FOR_EACH;
-
-    for(struct FXs *fxs : to_remove)
-      VECTOR_remove(&track->fxs, fxs);
-
+    remap_track_patch_ids(track, patch_id_mapper);
     track = NextTrack(track);
   }
 }
@@ -801,6 +802,14 @@ void LoadTrackFromDisk(filepath_t filename, struct Tracker_Windows *window, stru
   bool success = false;
   bool have_made_undo = false;
 
+  filepath_t org_filename = dc.filename;
+  filepath_t org_filename_with_full_path = dc.filename_with_full_path;
+
+  hash_t *patches_state = NULL;
+
+  QHash<instrument_t, struct Patch*> existing_by_old_id;
+  QHash<instrument_t, bool> use_existing;
+
   if (isIllegalFilepath(filename) || !wcscmp(filename.id, L""))
     filename=GFX_GetLoadFileName(window,NULL,"Select track to load", createIllegalFilepath(), "*.rad_track", "Track files", true);
   
@@ -828,7 +837,7 @@ void LoadTrackFromDisk(filepath_t filename, struct Tracker_Windows *window, stru
     return;
   }
     
-  HASH_load(dc.file); // We don't use saved instruments yet. But they are saved to disk.
+  patches_state = HASH_load(dc.file);
 
   DC_Next();  
   if (dc.success==false){
@@ -859,13 +868,6 @@ void LoadTrackFromDisk(filepath_t filename, struct Tracker_Windows *window, stru
 
   DISK_close_and_delete(dc.file);
 
-  g_is_loading = true;
-    
-  remove_all_patches_and_fxs_from_track(track);
-  DLoadTracks(root, track, false);
-  DLoadWTracks(root, window, wblock, wtrack, false);  
-  wtrack->track = track; // DLoadWTracks overrides wtrack->track.
-
   if(!dc.success){
     GFX_Message2(NULL, true,"Loading failed.\n");
     goto exit;
@@ -873,14 +875,44 @@ void LoadTrackFromDisk(filepath_t filename, struct Tracker_Windows *window, stru
   
   printf("Got it: %p / %p\n",wtrack,track);
 
-  ADD_UNDO(Track_CurrPos(wblock->l.num, old_wtrack->l.num));
-  have_made_undo = true;
+  if (find_existing_patches(patches_state, existing_by_old_id, use_existing) == false)
+    goto exit;
 
-  PC_Pause();{
-    co_CB_PasteTrack(wblock, wtrack, old_wtrack);
-  }PC_StopPause(NULL);
-  
+  {
+    QHash<instrument_t, instrument_t> patch_id_mapper;
+
+    g_is_loading = true;
+
+    OS_set_loading_path(filename);
+    UNDO_OPEN_REC();{
+      create_patches_from_state(patches_state, patch_id_mapper, existing_by_old_id, use_existing);
+      OS_unset_loading_path();
+
+      remap_track_patch_ids(track, patch_id_mapper);
+
+      PC_Pause();{
+        DLoadTracks(root, track, false);
+        DLoadWTracks(root, window, wblock, wtrack, false);
+        wtrack->track = track; // DLoadWTracks overrides wtrack->track.
+
+        DLoadAudioInstrumentForTrack(track);
+
+        ADD_UNDO(Track_CurrPos(wblock->l.num, old_wtrack->l.num));
+        have_made_undo = true;
+
+        co_CB_PasteTrack(wblock, wtrack, old_wtrack);
+      }PC_StopPause(NULL);
+    }UNDO_CLOSE();
+
+    remakeMixerStrips(make_instrument(-1));
+  }
+
   window->must_redraw = true;
+
+  if (isLegalFilepath(org_filename))
+    GFX_SetWindowTitle(window, talloc_wformat(L"** %S **", org_filename.id));
+  else
+    GFX_SetWindowTitle(window, STRING_create("Radium - New song."));
 
   success = true;
   
@@ -890,6 +922,10 @@ void LoadTrackFromDisk(filepath_t filename, struct Tracker_Windows *window, stru
       UNDO_CANCEL_LAST_UNDO();
   
   g_is_loading = false;
+
+  // Loading a track must not change which file the song is saved to.
+  dc.filename = org_filename;
+  dc.filename_with_full_path = org_filename_with_full_path;
 }
 
 

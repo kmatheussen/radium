@@ -1772,8 +1772,8 @@
               "Clear Track" :shortcut ra:clear-track (lambda ()
                                                        (<ra> :clear-track tracknum))
               "----------"
-              "Load Track... (BETA!)" :shortcut ra:load-track (lambda ()
-                                                                (<ra> :load-track (<ra> :create-illegal-filepath) tracknum))
+              "Load Track..." :shortcut ra:load-track (lambda ()
+                                                        (<ra> :load-track (<ra> :create-illegal-filepath) tracknum))
               "Save Track..." :shortcut ra:save-track (lambda ()
                                                         (<ra> :save-track (<ra> :create-illegal-filepath) tracknum))
 
