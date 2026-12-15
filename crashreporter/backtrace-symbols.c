@@ -286,7 +286,7 @@ static char** translate_addresses_buf(bfd * abfd, const char *module_name, bfd_v
 }
 /* Process a file.  */
 
-static char **process_file(const char *file_name, bfd_vma *addr, int naddr)
+static char **process_file(const char *file_name, const char *module_name, bfd_vma *addr, int naddr)
 {
 	bfd *abfd;
 	char **matching;
@@ -295,11 +295,11 @@ static char **process_file(const char *file_name, bfd_vma *addr, int naddr)
 	abfd = bfd_openr(file_name, NULL);
 
 	if (abfd == NULL)
-		return translate_addresses_buf(NULL, file_name, addr, naddr);
+		return translate_addresses_buf(NULL, module_name, addr, naddr);
 
 	if (bfd_check_format(abfd, bfd_archive)) {
 		bfd_close(abfd);
-		return translate_addresses_buf(NULL, file_name, addr, naddr);
+		return translate_addresses_buf(NULL, module_name, addr, naddr);
 	}
 
 	if (!bfd_check_format_matches(abfd, bfd_object, &matching)) {
@@ -307,12 +307,12 @@ static char **process_file(const char *file_name, bfd_vma *addr, int naddr)
 		    bfd_error_file_ambiguously_recognized)
 			free(matching);
 		bfd_close(abfd);
-		return translate_addresses_buf(NULL, file_name, addr, naddr);
+		return translate_addresses_buf(NULL, module_name, addr, naddr);
 	}
 
 	slurp_symtab(abfd);
 
-	ret_buf = translate_addresses_buf(abfd, file_name, addr, naddr);
+	ret_buf = translate_addresses_buf(abfd, module_name, addr, naddr);
 
 	if (syms != NULL) {
 		free(syms);
@@ -388,9 +388,12 @@ char **backtrace_symbols(void *const *buffer, int size)
 		if (x > 0 && addr > 0)
 			addr--;
 		if (match.file && strlen(match.file))
-			ret_buf = process_file(match.file, &addr, 1);
+			ret_buf = process_file(match.file, match.file, &addr, 1);
 		else
-			ret_buf = process_file(exe_path, &addr, 1);
+			/* Use /proc/self/exe rather than exe_path: if the executable
+			 * has been replaced after startup, exe_path no longer exists,
+			 * while /proc/self/exe still opens the running inode. */
+			ret_buf = process_file("/proc/self/exe", exe_path, &addr, 1);
 		locations[x] = ret_buf;
 		total += strlen(ret_buf[0]) + 1;
 	}
