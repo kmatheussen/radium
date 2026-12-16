@@ -749,7 +749,7 @@ QColor get_config_qcolor(QString colorname){
 
 static bool is_llm_widget(QWidget *widget){
   for(QWidget *w = widget ; w != NULL ; w = w->parentWidget())
-    if (w->objectName() == "llm_fx_tune_widget")
+    if (w->objectName() == "llm_fx_tune_widget" || w->objectName() == "llm_main_widget")
       return true;
 
   return false;

@@ -30,11 +30,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QStringList>
 #include <QFile>
 
-#include "../api/radium_proc.h"
-#include "Qt_faust_plugin_widget_proc.h"
-#include <atomic>
-#include <memory>
-
 #include <QSvgWidget>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -57,6 +52,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #  pragma GCC diagnostic pop
 #endif
 
+#include "../api/radium_proc.h"
+
+#include "../audio/Faust_dev2_proc.h"
 #include "../audio/SoundPlugin_proc.h"
 #include "../audio/Faust_dev2_default.hpp"
 
@@ -68,6 +66,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "LLM_faust_session.hpp"
 #include "LLM_prompt_history.hpp"
 #include "LLM_settings_dialog.hpp"
+#include "Qt_faust_plugin_widget_proc.h"
 
 
 
@@ -699,23 +698,6 @@ static radium::Editor *create_faust_editor(QWidget *parent)
 	
 	return ret;
 }
-
-
-// FAUST2_ function declarations (defined in audio/Faust_dev2.cpp)
-extern void FAUST2_set_code(struct SoundPlugin *plugin, QString code);
-extern void FAUST2_set_options(struct SoundPlugin *plugin, QString options);
-extern bool FAUST2_is_compiling(const struct SoundPlugin *plugin);
-extern QString FAUST2_get_code(const struct SoundPlugin *plugin);
-extern QString FAUST2_get_options(const struct SoundPlugin *plugin);
-extern void FAUST2_generate_cpp_code(const struct SoundPlugin *plugin, int generation, std::function<void(int, QString)> callback);
-extern QString FAUST2_get_error_message(const struct SoundPlugin *plugin);
-extern QString FAUST2_get_svg_path(const struct SoundPlugin *plugin);
-extern radium::FAUST_calledRegularlyByParentReply FAUST2_calledRegularlyByParent(struct SoundPlugin *plugin);
-extern void FAUST2_start_compilation(struct SoundPlugin *plugin);
-extern void FAUST2_set_reset_effect_values_on_compile(struct SoundPlugin *plugin, bool reset);
-extern bool FAUST2_set_use_interpreter_backend(struct SoundPlugin *plugin, bool use_interpreter);
-extern bool FAUST2_get_use_interpreter_backend(struct SoundPlugin *plugin);
-extern bool FAUST2_lint_compile_check_is_safe(const struct SoundPlugin *plugin);
 
 
 
@@ -1782,31 +1764,6 @@ public slots:
     return true;
   }
 
-  // Starts an instrument generation on this widget from outside the widget.
-  // Used by the main LLM to hand a natural-language instruction to the
-  // specialized Faust Dev 2 sound-generation agent.
-  bool generate_instrument_from_prompt(const QString &prompt)
-  {
-    if (_llm_session == NULL || _llm_session->is_busy())
-      return false;
-
-    const radium::llm::LLMConfig config = radium::llm::get_config();
-    if (config.api_key.isEmpty() && config.mode != "free")
-    {
-      set_llm_status("No API key set. Click \"LLM settings\" to configure.");
-      return false;
-    }
-
-    const int instr_index = llm_instr_fx_combo->findText("Instr.", Qt::MatchExactly);
-    if (instr_index >= 0)
-      llm_instr_fx_combo->setCurrentIndex(instr_index);
-
-    generate_button->setEnabled(false);
-    _llm_session->set_new_session();
-    _llm_session->generate(prompt);
-    return true;
-  }
-
   bool llm_is_generating(void) const
   {
     return _llm_session != NULL && _llm_session->is_busy();
@@ -1878,12 +1835,6 @@ public slots:
 };
 
 } // anon. namespace
-
-
-// Implemented below. Declared here so the definitions have a prior
-// declaration and can be called from the Scheme API implementation.
-bool FAUSTWIDGET_generate_instrument_instruction(instrument_t patch_id, const char *instruction);
-bool FAUSTWIDGET_is_llm_generating(instrument_t patch_id);
 
 
 #ifdef WITH_FAUST_DEV

@@ -58,6 +58,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../audio/Modulator_plugin_proc.h"
 #include "../audio/Pd_plugin_proc.h"
 #include "../audio/SampleReader_proc.h"
+#include "../audio/Faust_dev2_proc.h"
 
 #include "../mixergui/QM_MixerWidget.h"
 #include "../mixergui/QM_chip.h"
@@ -71,6 +72,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "../Qt/Qt_instruments_proc.h"
 #include "../Qt/Qt_colors_proc.h"
 #include "../Qt/Qt_PopupMenu_proc.h"
+#include "../Qt/Qt_faust_plugin_widget_proc.h"
 
 #include "../common/patch_proc.h"
 #include "../common/undo_patchname_proc.h"
@@ -82,7 +84,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 
 
 #include "api_instruments_proc.h"
-
 
 
 DEFINE_ATOMIC(bool, g_enable_autobypass) = false;
@@ -1213,6 +1214,76 @@ void resetInstrumentEffect(instrument_t instrument_id, const char *effect_name){
   PLUGIN_reset_one_effect(plugin, effect_num);
 
   post_set_effect(patch, plugin, effect_name);
+}
+
+// Returns the Faust Dev 2 plugin for an instrument, or NULL after reporting
+// why the instrument cannot be used. The Scheme API exposes this so the main
+// LLM can generate a Faust Dev 2 instrument and then install and compile code
+// without going through the plugin registry.
+static struct SoundPlugin *get_faust_dev2_plugin(instrument_t instrument_id, const char *caller){
+  struct Patch *patch = getAudioPatchFromNum(instrument_id);
+  if(patch==NULL){
+    handleError("%s: Unknown audio instrument #%d", caller, (int)instrument_id.id);
+    return NULL;
+  }
+
+  struct SoundPlugin *plugin = (struct SoundPlugin*)patch->patchdata;
+  if(plugin==NULL){
+    handleError("%s: Instrument #%d has been closed", caller, (int)instrument_id.id);
+    return NULL;
+  }
+
+  if(plugin->type==NULL || plugin->type->type_name==NULL || strcmp(plugin->type->type_name, "Faust Dev 2")){
+    handleError("%s: Instrument #%d is not a Faust Dev 2 instrument (type: %s)",
+                caller,
+                (int)instrument_id.id,
+                plugin->type==NULL || plugin->type->type_name==NULL ? "unknown" : plugin->type->type_name);
+    return NULL;
+  }
+
+  return plugin;
+}
+
+bool setFaustDev2Code(instrument_t instrument_id, const_char* code){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "setFaustDev2Code");
+  if(plugin==NULL)
+    return false;
+
+  FAUST2_set_code(plugin, QString::fromUtf8(code));
+  return true;
+}
+
+bool compileFaustDev2(instrument_t instrument_id){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "compileFaustDev2");
+  if(plugin==NULL)
+    return false;
+
+  FAUST2_start_compilation(plugin);
+  return true;
+}
+
+bool isFaustDev2Compiling(instrument_t instrument_id){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "isFaustDev2Compiling");
+  if(plugin==NULL)
+    return false;
+
+  return FAUST2_is_compiling(plugin);
+}
+
+const_char* getFaustDev2ErrorMessage(instrument_t instrument_id){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "getFaustDev2ErrorMessage");
+  if(plugin==NULL)
+    return talloc_strdup("");
+
+  return talloc_strdup(FAUST2_get_error_message(plugin).toUtf8().constData());
+}
+
+const_char* getFaustDev2Code(instrument_t instrument_id){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "getFaustDev2Code");
+  if(plugin==NULL)
+    return talloc_strdup("");
+
+  return talloc_strdup(FAUST2_get_code(plugin).toUtf8().constData());
 }
 
 void randomizeInstrumentEffects(instrument_t instrument_id, float how_much){
@@ -3700,6 +3771,45 @@ bool showInstrumentGui(instrument_t instrument_id, int64_t parentgui, bool show_
   }
 
   return false;
+}
+
+// Hands a natural-language instruction to the specialized Faust Dev 2
+// sound-generation agent. The agent writes and compiles the Faust program and
+// runs its own fix/cleanup loop, so the main LLM should not write Faust code
+// itself.
+bool setFaustDev2LLMInstruction(instrument_t instrument_id, const_char* instruction){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "setFaustDev2LLMInstruction");
+  if(plugin==NULL)
+    return false;
+
+  if(instruction==NULL || instruction[0]==0){
+    handleError("setFaustDev2LLMInstruction: The instruction is empty.");
+    return false;
+  }
+
+  if(FAUSTWIDGET_generate(instrument_id, instruction, true))
+    return true;
+
+  // The Faust Dev 2 LLM session lives in the instrument widget. Create the
+  // widget if it does not exist yet, without forcing the instrument window to
+  // the front, and try once more.
+  struct Patch *patch = getAudioPatchFromNum(instrument_id);
+  if(patch!=NULL && InstrumentWidget_get_audio_instrument_widget(patch)==NULL)
+    InstrumentWidget_create_audio_instrument_widget(patch, false);
+
+  if(FAUSTWIDGET_generate(instrument_id, instruction, true))
+    return true;
+
+  handleError("setFaustDev2LLMInstruction: Could not start the Faust Dev 2 generation. Make sure the instrument GUI is available and that no generation is already running.");
+  return false;
+}
+
+bool isFaustDev2LLMGenerating(instrument_t instrument_id){
+  struct SoundPlugin *plugin = get_faust_dev2_plugin(instrument_id, "isFaustDev2LLMGenerating");
+  if(plugin==NULL)
+    return false;
+
+  return FAUSTWIDGET_is_llm_generating(instrument_id);
 }
 
 bool hideInstrumentGui(instrument_t instrument_id){

@@ -92,6 +92,13 @@ static inline QString free_fx_base_url(void)
 	return "https://radium.dog/api/v1/fx-tune-llm";
 }
 
+// The hosted try-out relay for the main-window assistant. Like the other
+// relays, the provider API key is kept on Radium's server.
+static inline QString free_main_base_url(void)
+{
+	return "https://radium.dog/api/v1/main-llm";
+}
+
 // True when the request goes to DeepSeek directly. The "thinking" and
 // "reasoning_effort" request fields are DeepSeek-specific extensions: other
 // OpenAI-compatible providers either reject unknown fields (OpenAI returns
@@ -953,7 +960,18 @@ static inline LLMConfig get_config(LLMTask task = LLMTask::FaustDev2)
 		// The hosted relay holds the API key and only accepts the flash
 		// model, so ignore any custom base URL, model, and key.
 		config.mode = "free";
-		config.base_url = task == LLMTask::FxTune ? free_fx_base_url() : free_base_url();
+		switch (task)
+		{
+		case LLMTask::FxTune:
+			config.base_url = free_fx_base_url();
+			break;
+		case LLMTask::Main:
+			config.base_url = free_main_base_url();
+			break;
+		default:
+			config.base_url = free_base_url();
+			break;
+		}
 		config.model = default_model();
 		config.api_key = "";
 	}
@@ -4364,7 +4382,8 @@ static inline void send_request_once(const LLMConfig &config,
 		+ "NEVER write mix math that cancels out (e.g. '1 - mix + mix' or 'mix * 1'): the knob must actually change the level - the compile check cannot catch a dead knob.\n"
 		+ (is_effect
 		   ? "9) This request asks for an audio EFFECT: an audio processor with no note controls (no freq/gain/gate) and no polyphony. Unless the user specifies otherwise, the effect must have EXACTLY two inputs and two outputs. A sidechain request is the exception: it has THREE inputs - two sound inputs plus one key input - and two outputs (bind them as function parameters, see the sidechain idiom; never as separate top-level 'main = _; key = _;' definitions). If the user asks for a different input count, honor it exactly. Otherwise never create an effect with 3 or more inputs: no matter how many parallel branches it has, bind the input ONLY ONCE (process = _,_ : ...) and derive every other signal from that single binding. Multiple bare input bindings ('dry = _,_; wet = _,_;') consume extra input channels and are forbidden. A top-level input binding ('dry = _,_;') may be referenced AT MOST ONCE in the rest of the program - every reference consumes its channels again ('wet = dry : effect' plus one direct use of 'dry' in process makes the effect take 4 inputs). For parallel branches such as a dry/wet mix, bind once in process and fan out with the split-merge: 'process = _,_ <: par(i, 2, *(1 - mix)), (par(i, 2, effect) : par(i, 2, *(mix))) :> ro.interleave(2, 2) : par(i, 2, +);' - or write a helper with TWO parameters (one per input channel): 'dryWet(inL, inR) = ((dryL, dryR), (wetL, wetR)) : ro.interleave(2, 2) : par(i, 2, +) with { dryL = inL * (1 - mix); dryR = inR * (1 - mix); wetL = inL : effect : *(mix); wetR = inR : effect : *(mix); }; process = _,_ : dryWet;'. NEVER write a ONE-parameter helper whose parameter appears more than once in a parallel tuple ('dryWet(sig) = ((sig : ...), (sig : ...)) : ro.interleave(2, 2) ...'): every reference to the parameter consumes its own input channel, so the helper's input count no longer matches the 2 channels process provides - an arity error.\n"
-		   : "9) This request asks for an INSTRUMENT: a polyphonic sound generator with no audio inputs, using the automatic note controls freq/gain/gate (and optionally velocity).\n")
+		   : "9) This request asks for an INSTRUMENT: a polyphonic sound generator with no audio inputs, using the automatic note controls freq/gain/gate (and optionally velocity).\n"
+		     "10) For an instrument, each played note represents exactly one note and one fundamental pitch. Polyphony and chords come from the host when multiple tracker notes are played. A \"pad\" describes timbre and envelope, not chord generation: do not add internal chord tones, harmonies, or independent interval layers unless the user explicitly asks for them. Sub-oscillators, subtle detuned unison, and chorus are allowed as timbral layers of the same note.\n")
 		+ "\n"
 		+ faust_module_reference;
 

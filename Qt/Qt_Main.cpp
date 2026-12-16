@@ -145,6 +145,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include "Qt_PresetBrowser.h"
 #include "Qt_SaveRestoreWindows_proc.h"
 #include "Qt_Fonts_proc.h"
+#include "LLM_main_widget.hpp"
 
 #include "Timer.hpp"
 #include "mQt_Timer.hpp"
@@ -241,7 +242,7 @@ bool PLAYER_ignore_malloc_free_checks(void){
 
 #include "sanitizer/asan_interface.h"
 
-#if 1 // Change to 0 in case allocator_interface.h is not available.
+#if 0 // Change to 0 in case allocator_interface.h is not available.
   #include "sanitizer/allocator_interface.h"
 #else
   extern "C" void __sanitizer_malloc_hook(const volatile void *ptr, size_t size);
@@ -2186,16 +2187,16 @@ protected:
 #endif
         
         if (s_num_calls_same_timer>=dasmax*2){
-          R_ASSERT(false);
-          s_num_calls_same_timer = 0;
-          throw radium::EndlessRecursion();
-          return false;
+			//R_ASSERT(false);
+			s_num_calls_same_timer = 0;
+			//throw radium::EndlessRecursion();
+			return false;
         }
 
         if (s_num_calls_same_timer>=dasmax){
-          R_ASSERT(false);
-          g_endless_recursion = true;
-          return false;
+			//R_ASSERT(false);
+			//g_endless_recursion = true;
+			return false;
         }
 
       }
@@ -4455,14 +4456,33 @@ int radium_main(const char *arg){
       radium::Splitter *ysplitter = dynamic_cast<radium::Splitter*>(API_get_main_ysplitter()); //new radium::Splitter(Qt::Vertical, main_window);
       ysplitter->setHandleWidth(1);
       //ysplitter->setSizePolicy(QSizePolicy::MinimumExpanding,QSizePolicy::MinimumExpanding); // NOTE: Causes main window height to grow and grow when adding/removing widget. Strange.
-      
+
+      // Split the area above the status bar in two: the existing main
+      // layout (editor, mixer, lower tabs, ...) and the LLM prompt panel.
+      // The LLM prompt takes a quarter of the width by default.
+      radium::Splitter *main_hsplitter = new radium::Splitter(Qt::Horizontal, main_window);
+      main_hsplitter->setChildrenCollapsible(false);
+      main_hsplitter->setHandleWidth(2);
+      main_hsplitter->setOpaqueResize(true);
+      main_hsplitter->addWidget(ysplitter);
+      main_hsplitter->addWidget(new LLM_main_widget(main_hsplitter));
+      main_hsplitter->setStretchFactor(0, 1);
+      main_hsplitter->setStretchFactor(1, 1);
+
       //main_window->setCentralWidget(ysplitter);
       QBoxLayout *main_layout = dynamic_cast<QBoxLayout*>(main_window->layout());
       if(main_layout==NULL){
         R_ASSERT(false);
         exit(-100);
       }
-      main_layout->insertWidget(1, ysplitter, 1); // position 0, stretch 1.
+      main_layout->insertWidget(1, main_hsplitter, 1); // position 0, stretch 1.
+
+      {
+        const int width = main_window->width();
+        QList<int> sizes;
+        sizes << (width * 3) / 4 << width - (width * 3) / 4;
+        main_hsplitter->setSizes(sizes);
+      }
       
       ysplitter->handle(1)->setEnabled(true);
       

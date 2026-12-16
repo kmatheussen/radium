@@ -40,7 +40,8 @@ enum class LLMTask
 {
 	Default,
 	FaustDev2,
-	FxTune
+	FxTune,
+	Main
 };
 
 static constexpr int LLM_SETTINGS_VERSION = 2;
@@ -273,6 +274,8 @@ static inline const char *task_prefix(LLMTask task)
 		return "llm_faust_";
 	case LLMTask::FxTune:
 		return "llm_fx_";
+	case LLMTask::Main:
+		return "llm_main_";
 	}
 	return "llm_default_";
 }
@@ -382,9 +385,9 @@ static inline LLMResolvedSettings read_resolved_settings(LLMTask task)
 	const bool inherit = task_inherits_default(task);
 	if (inherit)
 	{
-		if (task == LLMTask::FxTune)
+		if (task == LLMTask::FxTune || task == LLMTask::Main)
 		{
-			// FX tuning always supplies its own system prompt, and never uses
+			// These prompts supply their own system prompt, and never use
 			// the Faust compile-fix budget or library table.
 			defaults.max_fixes = 0;
 			defaults.library_context = "off";
@@ -417,7 +420,7 @@ static inline LLMResolvedSettings read_resolved_settings(LLMTask task)
 	if (SETTINGS_has_key(low_key.toUtf8().constData()))
 		settings.reasoning_cutoff_low = validated_cutoff(SETTINGS_read_int(low_key.toUtf8().constData(), defaults.reasoning_cutoff_low));
 
-	if (task == LLMTask::FxTune)
+	if (task == LLMTask::FxTune || task == LLMTask::Main)
 	{
 		settings.max_fixes = 0;
 		settings.library_context = "off";
@@ -623,6 +626,8 @@ static inline void ensure_settings_migrated(void)
 		SETTINGS_write_bool("llm_faust_inherit", true);
 	if (!SETTINGS_has_key("llm_fx_inherit"))
 		SETTINGS_write_bool("llm_fx_inherit", true);
+	if (!SETTINGS_has_key("llm_main_inherit"))
+		SETTINGS_write_bool("llm_main_inherit", true);
 	if (!SETTINGS_has_key("llm_faust_max_fixes"))
 		SETTINGS_write_int("llm_faust_max_fixes", legacy_max_fixes());
 	if (!SETTINGS_has_key("llm_faust_library_context"))
@@ -647,7 +652,7 @@ static inline void clear_connection_references(const QString &connection_id)
 			SETTINGS_write_string("llm_default_mode", "free");
 	}
 
-	const LLMTask tasks[] = {LLMTask::FaustDev2, LLMTask::FxTune};
+	const LLMTask tasks[] = {LLMTask::FaustDev2, LLMTask::FxTune, LLMTask::Main};
 	for (LLMTask task : tasks)
 	{
 		const QString inherit_key = task_key(task, "inherit");

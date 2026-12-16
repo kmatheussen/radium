@@ -2657,6 +2657,40 @@ dyn_t SCHEME_eval_withreturn(const char *code){
     return S7CALL2(dyn_charpointer,"eval-string",code);
 }
 
+// Evaluates code for the main LLM prompt. The Scheme helper catches errors
+// and returns a printable string, so the result of a failed evaluation is
+// available to the LLM instead of aborting the caller.
+// The returned string must be freed with free().
+const char *SCHEME_eval_for_llm(const char *code, bool use_undo){
+  ScopedEvalTracker eval_tracker;
+
+  if (use_undo)
+    openUndo();
+
+  dyn_t ret = S7CALL2(dyn_charpointer, "FROM-C-eval-scheme-for-llm", code);
+
+  if (use_undo)
+    closeUndo();
+
+  QString result;
+  if (ret.type == STRING_TYPE)
+    result = QString::fromWCharArray(ret.string);
+  else
+    result = "Scheme evaluation failed.";
+
+  if (g_scheme_failed){
+    const char *history = SCHEME_get_history();
+    if (history != NULL){
+      if (!result.isEmpty())
+        result += "\n\n";
+      result += QString::fromUtf8(history);
+      free((void*)history);
+    }
+  }
+
+  return strdup(result.toUtf8().constData());
+}
+
 // called from s7webserver.
 s7_pointer RADIUM_SCHEME_eval2(const char *code){
   ScopedProtect scoped_protect;

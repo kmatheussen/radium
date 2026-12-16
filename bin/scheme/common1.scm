@@ -623,6 +623,117 @@
 (define (string-case-insensitive-contains? aa bb)
   (string-contains? (string-upcase aa) (string-upcase bb)))
 
+
+;; Evaluates Scheme code for the main LLM prompt and returns a readable
+;; transcript. Unlike evalSchemeWithReturn, the return value is always a
+;; string, so C++ does not need to convert arbitrary Scheme values.
+(define (FROM-C-eval-scheme-for-llm code)
+  (with-output-to-string
+    (lambda ()
+      (define ret (catch #t
+                    (lambda ()
+                      (mylint-and-eval-string code))
+                    (lambda args
+                      (display "ERROR: ")
+                      (display (to-displayable-string args))
+                      (newline)
+                      (if (defined? 'safe-display-ow!)
+                          (catch #t
+                                 safe-display-ow!
+                                 (lambda args2
+                                   (display "safe-display-ow! failed: ")
+                                   (display (to-displayable-string args2))
+                                   (newline))))
+                      *eat-errors-failed-return-value*)))
+      (if (and (not (eq? ret *eat-errors-failed-return-value*))
+               (not (undefined? ret)))
+          (begin
+            (display "=> ")
+            (display (to-displayable-string ret))
+            (newline))))))
+
+
+;; A small, keyword-based API reference for the main LLM prompt. Loading the
+;; full api_protos.scm into every prompt is far too expensive, so return only
+;; the function signatures most likely to be useful for the request.
+(define (FROM-C-get-scheme-api-help query)
+  (if (not (provided? 'api_protos.scm))
+      (load (get-full-path-of-scm-file "api_protos.scm")))
+
+  (define stop-words '("the" "and" "for" "with" "that" "this" "from" "into" "please"
+                       "about" "what" "which" "when" "where" "how" "can" "you" "your"
+                       "are" "all" "any" "some" "have" "has" "does" "use" "using"))
+  (define words
+    (keep (lambda (word)
+            (and (>= (string-length word) 2)
+                 (not (member word stop-words))))
+          (map string-downcase (string-split (or query "") #\space))))
+
+  (define (score-proto proto)
+    (define text (string-downcase (to-displayable-string proto)))
+    (define name-text (string-downcase (to-displayable-string (cadr proto))))
+    (define score
+      (apply + (map (lambda (word)
+                      (+ (if (string-position word name-text) 6 0)
+                         (if (string-position word text) 1 0)))
+                    words)))
+    (cons score proto))
+
+  (define matches
+    (sort (keep (lambda (pair) (> (car pair) 0))
+                (map score-proto ra:api-protos))
+          (lambda (a b) (> (car a) (car b)))))
+
+  (if (null? matches)
+      "No specific API function matched. Use only functions shown in the cookbook, or ask the user for the exact operation."
+      (apply string-append
+             (map (lambda (pair)
+                    (string-append (to-displayable-string (cdr pair)) "\n"))
+                  (take matches (min 60 (length matches)))))))
+
+
+;; The complete filtered API reference for the main LLM prompt. This is
+;; deliberately part of the static system prompt, not the per-turn user
+;; message: the provider can cache it, and follow-up turns keep access to
+;; every function. GUI construction, file/disk, OSC, requester and show
+;; functions are omitted since they are noise (or dangerous) for normal
+;; song-editing requests. They can be added back or handled separately later.
+(define (FROM-C-get-main-llm-api-reference)
+  (if (not (provided? 'api_protos.scm))
+      (load (get-full-path-of-scm-file "api_protos.scm")))
+
+  (define (excluded? name)
+    (or (string-starts-with? name "ra:gui_")
+        (string-starts-with? name "ra:file")
+        (string-starts-with? name "ra:disk")
+        (string-starts-with? name "ra:osc")
+        (string-starts-with? name "ra:request")
+        (string-starts-with? name "ra:show")))
+
+  (define (included? proto)
+    (not (excluded? (symbol->string (cadr proto)))))
+
+  (apply string-append
+         (map (lambda (proto)
+                (string-append (format #f "~A" proto) "\n"))
+              (keep included? ra:api-protos))))
+
+
+;; A compact snapshot of the current state, sent with each main LLM request.
+(define (FROM-C-get-main-llm-context)
+  (define (safe thunk)
+    (catch #t
+           (lambda () (to-displayable-string (thunk)))
+           (lambda args "<unknown>")))
+
+  (string-append
+   "Current block: " (safe (lambda () (ra:current-block)))
+   " (num blocks: " (safe (lambda () (ra:get-num-blocks))) ")\n"
+   "Current track: " (safe (lambda () (ra:current-track)))
+   " (num tracks in block: " (safe (lambda () (ra:get-num-tracks))) ")\n"
+   "Current line: " (safe (lambda () (ra:current-line))) "\n"
+   "Current instrument: " (safe (lambda () (ra:get-instrument-name (ra:get-current-instrument)))) "\n"))
+
 (define (capitalize-first-char-in-stringlist l)
   (cons (char-upcase (car l))
         (cdr l)))

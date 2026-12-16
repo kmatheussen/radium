@@ -274,6 +274,20 @@ class Argument:
             return "ra:set-bpms"
         if self.varname=="base64StringIs8bitCompatible":
             return "ra:base64-string-is-8bit-compatible"
+        if self.varname=="setFaustDev2Code":
+            return "ra:set-faust-dev-2-code"
+        if self.varname=="compileFaustDev2":
+            return "ra:compile-faust-dev-2"
+        if self.varname=="isFaustDev2Compiling":
+            return "ra:is-faust-dev-2-compiling"
+        if self.varname=="getFaustDev2ErrorMessage":
+            return "ra:get-faust-dev-2-error-message"
+        if self.varname=="getFaustDev2Code":
+            return "ra:get-faust-dev-2-code"
+        if self.varname=="setFaustDev2LLMInstruction":
+            return "ra:set-faust-dev-2-llm-instruction"
+        if self.varname=="isFaustDev2LLMGenerating":
+            return "ra:is-faust-dev-2-llm-generating"
         
         result = ""
         for element in loop(string.capitalize(self.varname[0]),self.varname[1:]+" ", True):

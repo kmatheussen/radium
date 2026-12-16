@@ -136,9 +136,14 @@ static inline void show_settings_dialog(QWidget *parent, LLMTask task)
 
     const bool is_faust = task == LLMTask::FaustDev2;
 
+    const char *task_name =
+      task == LLMTask::FaustDev2 ? "Faust Dev 2"
+      : task == LLMTask::FxTune ? "Effect tuning"
+      : "Main assistant";
+
     RememberGeometryQDialog *dialog = new RememberGeometryQDialog(parent, radium::NOT_MODAL);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(is_faust ? "LLM settings — Faust Dev 2" : "LLM settings — Effect tuning");
+    dialog->setWindowTitle(QString("LLM settings — ") + task_name);
 
     QVBoxLayout *layout = new QVBoxLayout(dialog);
 
@@ -237,6 +242,7 @@ static inline void show_settings_dialog(QWidget *parent, LLMTask task)
                                 "Full lists everything. Either way the exact definitions of the functions in your code are added.");
     faust_layout->addWidget(library_context);
     advanced_layout->addWidget(faust_group);
+    faust_group->setVisible(is_faust);
 
     layout->addWidget(advanced_group);
 
