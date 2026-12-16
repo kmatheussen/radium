@@ -1991,7 +1991,7 @@ bool MyScene::fix_mousePressEvent(radium::MouseCycleEvent &event){
       
     if(chip!=NULL){
 
-      {
+      if (event.button() != Qt::RightButton) {
         struct Instruments *instrument = get_audio_instrument();
         SoundPlugin *plugin = SP_get_plugin(chip->_sound_producer);
         volatile struct Patch *patch = plugin->patch;

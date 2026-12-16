@@ -1655,6 +1655,12 @@
                                  instrument-id)))
 
 
+;; Note: Used for shortcut
+(delafina (set-as-current-instrument :instrument-id (<ra> :get-current-instrument-under-mouse))
+  (when (<ra> :is-legal-instrument instrument-id)
+    (<ra> :set-current-instrument instrument-id #f #f)))
+
+
 (define (get-sample-player-mixer-popup-menu-entries instruments)
   (if (not (any? (lambda (id)
                    (string=? "Sample Player" (<ra> :get-instrument-type-name id)))
@@ -2069,16 +2075,12 @@
 
   (define plain
     (list
-     (and #f ;; Seems like instrument-id is always current instrument.
-          (let ((is-current (equal? (<ra> :get-current-instrument)
-                                    instrument-id)))
-            (and (not is-current)
-                 (list
-                  (list "Set as current instrument"
-                        :enabled (not is-current)
-                        (lambda ()
-                          (<ra> :set-current-instrument instrument-id #f)))
-                  "------------------"))))
+     (list "Set as current instrument"
+           :enabled (not (equal? (<ra> :get-current-instrument)
+                                 instrument-id))
+           :shortcut set-as-current-instrument
+           (lambda ()
+             (set-as-current-instrument instrument-id)))
      
      (get-sample-player-mixer-popup-menu-entries (list instrument-id))
      (list "Connected to main bus"

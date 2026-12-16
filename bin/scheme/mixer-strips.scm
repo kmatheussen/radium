@@ -922,8 +922,9 @@
      (popup-menu (<-> "----------" (<ra> :get-instrument-name instrument-id))
               (list "Set as current instrument"
                     :enabled (not (equal? instrument-id (<ra> :get-current-instrument)))
+                    :shortcut set-as-current-instrument
                     (lambda ()
-                      (<ra> :set-current-instrument instrument-id #f #f)))
+                      (set-as-current-instrument instrument-id)))
               (<-> "----------Insert")
               (get-insert-plugin-entry curr-plugin-instrument
                                        #t
@@ -1222,9 +1223,7 @@
   
   (add-safe-mouse-callback widget (lambda (button state x y)
                                     ;;(c-display "state:" state button)
-                                    '(if (and (and strips-config (not (strips-config :is-standalone)))
-                                             (or #t (= state *is-pressing*)))
-                                         (set-curr-instrument-in-mouse-callback instrument-id widget))
+                                    (set-curr-instrument-in-mouse-callback instrument-id widget)
                                     
                                     (define is-left-pressing (and (= button *left-button*)
                                                                   (= state *is-pressing*)))

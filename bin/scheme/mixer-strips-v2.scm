@@ -205,9 +205,11 @@
 
   (add-raw-mouse-cycle!
    :enter-func (lambda (button x* y)
+                 (set-curr-instrument-in-mouse-callback instrument-id gui)
                  (update-on/off-hover x* y)
                  #t)
    :move-func (lambda (button x* y)
+                (set-curr-instrument-in-mouse-callback instrument-id gui)
                 (update-on/off-hover x* y)
                 #t)
    :leave-func (lambda (button x y)
