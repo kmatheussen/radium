@@ -66,6 +66,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <QLabel>
 
 #include <QDesktopServices>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QSaveFile>
 
 #ifndef USE_QSVGVIEWER
 #  error error
@@ -4060,12 +4063,12 @@ MakeFocusSnifferClass(QWebView);
 
       QString ret;
 
-      if (QFileInfo(stringurl).isAbsolute())
-        ret = stringurl;
+      if (QFileInfo(filename).isAbsolute())
+        ret = filename;
       else if (OS_has_full_program_file_path(filename))
         ret = STRING_get_qstring(OS_get_full_program_file_path(filename).id);
       else
-        ret = stringurl;
+        ret = filename;
 
       return {ret, query, true};
     }
@@ -5744,6 +5747,58 @@ bool gui_webCanShowManual(void){
 #endif
 }
 
+#if !defined(FOR_MACOSX)
+// QDesktopServices::openUrl only uses the portal's OpenFile method for local
+// file URLs without a query or fragment. Local file URLs with a query or
+// fragment go through the portal's OpenURI method instead, which explicitly
+// does not support file:// URIs. Open a small redirect page without a query
+// instead, and let the browser navigate to the full URL.
+static QUrl getUrlForExternalBrowser(const QUrl &url)
+{
+	if (!url.isLocalFile() || (!url.hasQuery() && !url.hasFragment()))
+		return url;
+
+	const QString target = url.toString(QUrl::FullyEncoded);
+	const QString encoded_target = QString::fromLatin1(target.toUtf8().toBase64());
+	const QString html = QString(
+		"<!DOCTYPE html>\n"
+		"<html>\n"
+		"<head>\n"
+		"<meta charset=\"utf-8\">\n"
+		"<title>Radium help</title>\n"
+		"<script>location.replace(atob(\"%1\"));</script>\n"
+		"</head>\n"
+		"<body>\n"
+		"<a href=\"%2\">Radium help</a>\n"
+		"</body>\n"
+		"</html>\n")
+		.arg(encoded_target, target.toHtmlEscaped());
+
+	const QString basename = QString::fromLatin1(QCryptographicHash::hash(target.toUtf8(), QCryptographicHash::Sha1).toHex());
+	const QString filename = QDir(QDir::tempPath()).filePath("radium_help_redirect_" + basename + ".html");
+
+	QSaveFile file(filename);
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(html.toUtf8());
+		file.commit();
+	}
+
+	if (QFileInfo::exists(filename))
+		return QUrl::fromLocalFile(filename);
+
+	return url;
+}
+#endif
+
+void API_gui_cleanup_help_redirect_files(void)
+{
+	QDir dir(QDir::tempPath());
+	const QStringList files = dir.entryList(QStringList() << "radium_help_redirect_*.html", QDir::Files);
+
+	for(const QString &filename : files)
+		QFile::remove(dir.filePath(filename));
+}
+
 void openExternalWebBrowser(const_char *charstringurl){
 #if defined(FOR_MACOSX)
 
@@ -5769,7 +5824,7 @@ void openExternalWebBrowser(const_char *charstringurl){
 #else
 
 #  if 1
-  QDesktopServices::openUrl(getUrl(charstringurl));
+  QDesktopServices::openUrl(getUrlForExternalBrowser(getUrl(charstringurl)));
 #  else
   JUCE_open_external_web_browser(geAbsolutetUrl(charstringurl).toUtf8().constData());
 #  endif

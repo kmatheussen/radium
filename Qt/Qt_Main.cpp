@@ -5555,6 +5555,7 @@ static void radium_atexit_handler(void)
 	// not be spawned while Qt's statics are being torn down.
 	g_qt_is_running = false;
 	DISKPEAKS_stop();
+	API_gui_cleanup_help_redirect_files();
 }
 
 
@@ -5826,6 +5827,7 @@ int main(int argc, char **argv){
   
   g_qt_is_running = true;
 
+  API_gui_cleanup_help_redirect_files();
   atexit(radium_atexit_handler);
 
   // Set the application icon before any top-level window can be created.

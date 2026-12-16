@@ -4,6 +4,7 @@
 
 extern LANGSPEC void API_gui_call_regularly(void);
 extern LANGSPEC void API_gui_collect_all_garbage(void);
+extern LANGSPEC void API_gui_cleanup_help_redirect_files(void);
 
 extern LANGSPEC bool MIXERSTRIPS_has_mouse_pointer(void);
 
