@@ -1,3 +1,23 @@
+Changes 8.5.60 -> 8.5.62:
+* Modular mixer: Don't change current instrument when
+  right-clicking.
+* Add "Set as current instrument" entry to the top of the
+  instrument popup menu (used many places), plus assign the
+  MR3 key (i.e. the key next left to the right shift key) to this
+  function by default.
+* GUI: Fix "Help keybindings"/etc. not working on Linux and
+  Windows. Broken in 8.0.53.
+* Startup: Go back to show the sequencer in the lower tabs during
+  startup.
+* Editor/Load block: Auto-show BPM and LPB tracks if we had to
+  insert a value on first line.
+* Editor: Insert LPB value on first line in case LPB of imported
+  block differs with current LPB.
+* Editor: Finish the implemntation of "Load Track" in the track
+  popup menu. It now also loads the instrumnet.
+
+
+
 Changes 8.4.61 -> 8.5.60:
 * Blocklist: Add "Duplicate" entry to the popup menu.
 * GUI: Ensure a popup menu entry is not select if clicking
