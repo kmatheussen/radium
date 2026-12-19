@@ -58,6 +58,7 @@ struct HeldNote {
   float notenum;
   float velocity;
   bool polyphonic;
+  int midi_channel;
 };
 
 static std::vector<HeldNote> g_held_notes;
@@ -90,7 +91,7 @@ static HeldNote *find_held_note(int source, float notenum){
 static void insert_held_note(struct Tracker_Windows *window, HeldNote &held){
   bool polyphonic = held.polyphonic || g_inserted_any;
 
-  struct Notes *note = InsertNoteCurrPosNoScroll(window, held.notenum, polyphonic, held.velocity);
+  struct Notes *note = InsertNoteCurrPosNoScrollWithChannel(window, held.notenum, polyphonic, held.velocity, held.midi_channel);
 
   if (note != NULL){
     g_inserted_any = true;
@@ -106,7 +107,8 @@ void NoteInput_cancel_all(void){
   reset_note_input_group();
 }
 
-void NoteInput_note_on(int source, struct Tracker_Windows *window, float notenum, float velocity, bool polyphonic, bool is_repeat){
+void NoteInput_note_on(int source, struct Tracker_Windows *window, float notenum, float velocity, bool polyphonic, bool is_repeat, int midi_channel)
+{
   if (ATOMIC_GET(root->editonoff)==false)
     return;
 
@@ -118,7 +120,7 @@ void NoteInput_note_on(int source, struct Tracker_Windows *window, float notenum
 
   if (doPolyphonicNoteInput()==false){
     NoteInput_cancel_all();
-    InsertNoteCurrPos(window, notenum, polyphonic, velocity);
+    InsertNoteCurrPosWithChannel(window, notenum, polyphonic, velocity, midi_channel);
     return;
   }
 
@@ -157,6 +159,7 @@ void NoteInput_note_on(int source, struct Tracker_Windows *window, float notenum
   held.notenum = notenum;
   held.velocity = velocity;
   held.polyphonic = polyphonic;
+  held.midi_channel = midi_channel;
 
   g_held_notes.push_back(held);
   insert_held_note(window, g_held_notes.back());
@@ -236,7 +239,7 @@ void keyDownPlay(int notenum,int windownum)
 
 	PATCH_playNoteCurrPos(window,notenum,-1, velocity);
 	if(do_edit)
-		NoteInput_note_on(NOTEINPUT_KEYBOARD, window, notenum, note_velocity, false, tevent_autorepeat);
+		NoteInput_note_on(NOTEINPUT_KEYBOARD, window, notenum, note_velocity, false, tevent_autorepeat, -1);
 }
 
 void polyKeyDownPlay(int notenum,int windownum)
@@ -266,7 +269,7 @@ void polyKeyDownPlay(int notenum,int windownum)
 
 	PATCH_playNoteCurrPos(window,notenum,-1, velocity);
 	if(do_edit)
-		NoteInput_note_on(NOTEINPUT_KEYBOARD, window, notenum, note_velocity, true, tevent_autorepeat);
+		NoteInput_note_on(NOTEINPUT_KEYBOARD, window, notenum, note_velocity, true, tevent_autorepeat, -1);
 }
 
 void keyUpPlay(int notenum,int windownum)

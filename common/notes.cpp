@@ -260,6 +260,7 @@ struct Notes *NewNote(void){
   
   NOTE_init(note);
   note->chance = MAX_PATCHVOICE_CHANCE;
+  note->ch = -1;
 
   return note;
 }
@@ -553,7 +554,8 @@ static bool maybe_scroll_down(struct Tracker_Windows *window, const struct Notes
 
 // Returns the note that was inserted or edited, or NULL if nothing was done.
 // Does not scroll the editor.
-static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity){
+static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity, int midi_channel)
+{
   
   if(notenum<0.001 || notenum>127.9) return NULL;
 
@@ -604,6 +606,9 @@ static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float 
             if (r::VelocityTimeData::Reader(tr2.note->_velocities).size()==0)
               tr2.note->velocity_end = velocity;
           }
+
+          if (midi_channel >= 0)
+            tr2.note->ch = midi_channel;
           
           window->must_redraw=true;
           return tr2.note;
@@ -617,6 +622,8 @@ static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float 
           else        
             writer.at_ref(tr2.pitchnum)._val = notenum;
         }
+        if (midi_channel >= 0)
+          tr2.note->ch = midi_channel;
         window->must_redraw=true;
         return tr2.note;
       case TR2_STOP:
@@ -633,6 +640,9 @@ static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float 
                                   polyphonic
                                   );
 
+  if (note != NULL && midi_channel >= 0)
+    note->ch = midi_channel;
+
   window->must_redraw=true;
   
   //if(wtrack->l.num==wblock->right_track && polyphonic)
@@ -642,22 +652,34 @@ static struct Notes *insert_note_curr_pos(struct Tracker_Windows *window, float 
 }
 
 // return true if it was scroll-playing (i.e. may have played the note)
-bool InsertNoteCurrPos(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity){
-  struct Notes *note = insert_note_curr_pos(window, notenum, polyphonic, org_velocity);
+bool InsertNoteCurrPosWithChannel(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity, int midi_channel)
+{
+	struct Notes *note = insert_note_curr_pos(window, notenum, polyphonic, org_velocity, midi_channel);
 
-  if (note==NULL)
-    return false;
+	if (note==NULL)
+		return false;
 
-  if (!polyphonic)
-    return maybe_scroll_down(window, note);
+	if (!polyphonic)
+		return maybe_scroll_down(window, note);
 
-  return false;
+	return false;
+}
+
+bool InsertNoteCurrPos(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity)
+{
+	return InsertNoteCurrPosWithChannel(window, notenum, polyphonic, org_velocity, -1);
 }
 
 // Does not scroll the editor. Returns the note that was inserted or edited,
 // or NULL if nothing was done.
-struct Notes *InsertNoteCurrPosNoScroll(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity){
-  return insert_note_curr_pos(window, notenum, polyphonic, org_velocity);
+struct Notes *InsertNoteCurrPosNoScrollWithChannel(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity, int midi_channel)
+{
+	return insert_note_curr_pos(window, notenum, polyphonic, org_velocity, midi_channel);
+}
+
+struct Notes *InsertNoteCurrPosNoScroll(struct Tracker_Windows *window, float notenum, bool polyphonic, float org_velocity)
+{
+	return InsertNoteCurrPosNoScrollWithChannel(window, notenum, polyphonic, org_velocity, -1);
 }
 
 static void InsertStop(

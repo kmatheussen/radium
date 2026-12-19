@@ -536,23 +536,33 @@ static void add_recorded_note(std::vector<midi_event_t> &midi_events, struct WBl
       midi_event_endnote->msg = 0; // don't use this event again later.
   }
 
-  if (is_gfx)
-    InsertGfxNote(wblock,
-                  wtrack,
-                  &place,
-                  endplace_p,
-                  notenum,
-                  (float)volume * MAX_VELOCITY / 127.0f
-                  );
-  else
-    InsertNote(wblock,
-               wtrack,
-               &place,
-               endplace_p,
-               notenum,
-               (float)volume * MAX_VELOCITY / 127.0f,
-               true
-               );
+	const int midi_channel = MIDI_msg_byte1_get_channel(msg);
+
+	if (is_gfx)
+	{
+		struct Notes *note = InsertGfxNote(wblock,
+		                                   wtrack,
+		                                   &place,
+		                                   endplace_p,
+		                                   notenum,
+		                                   (float)volume * MAX_VELOCITY / 127.0f
+		                                   );
+		if (note != NULL)
+			note->ch = midi_channel;
+	}
+	else
+	{
+		struct Notes *note = InsertNote(wblock,
+		                                wtrack,
+		                                &place,
+		                                endplace_p,
+		                                notenum,
+		                                (float)volume * MAX_VELOCITY / 127.0f,
+		                                true
+		                                );
+		if (note != NULL)
+			note->ch = midi_channel;
+	}
 }
 
 
@@ -1401,7 +1411,7 @@ void MIDI_HandleInputMessage(void)
 					if (g_record_velocity)
 						velocity = (float)MIDI_msg_byte3(step_msg.msg) / 127.0;
 
-					NoteInput_note_on(NOTEINPUT_MIDI, window, notenum, velocity, step_msg.polyphonic, false);
+					NoteInput_note_on(NOTEINPUT_MIDI, window, notenum, velocity, step_msg.polyphonic, false, MIDI_msg_byte1_get_channel(step_msg.msg));
 
 				} else if (msg_is_note_off(step_msg.msg)){
 

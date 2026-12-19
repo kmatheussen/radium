@@ -2166,6 +2166,9 @@ struct Notes{
 	Ratio end;
 
         int chance;
+
+        // MIDI channel (0-15) the note was recorded on, or -1 if unknown.
+        int ch;
   
         //struct Velocities *velocities;
 	int velocity_end;

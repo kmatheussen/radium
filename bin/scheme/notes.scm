@@ -22,6 +22,7 @@
   :continues-next-block
   :is-selected #f
   :id -1
+  :ch -1
   )
 
 #||
@@ -214,7 +215,8 @@
                :is-selected (<ra> :note-is-selected noteid tracknum blocknum)
                :id (if (integer? noteid)
                        (<ra> :get-note-id noteid tracknum blocknum)
-                       noteid))))
+                       noteid)
+               :ch (<ra> :get-note-ch noteid tracknum blocknum))))
 
 (define (transpose-pitch pitch pitch-delta)
   (<copy-pitch> pitch
@@ -638,6 +640,8 @@
                                (i-min num-lines (get-note-end note))
                                tracknum
                                blocknum))
+
+         (<ra> :set-note-ch (note :ch) note-id tracknum blocknum)
          
          (if (note :is-selected)
              (<ra> :select-note note-id tracknum blocknum))

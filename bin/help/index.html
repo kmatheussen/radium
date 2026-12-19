@@ -2082,6 +2082,7 @@ The post-recording tools provide functions to clean up MIDI recordings. They are
 <UL>
   <LI><b>Make track monophonic</b>: Converts the current track into a monophonic track, i.e. a track where only one note plays at a time.
   <LI><b>Split track into several monophonic tracks</b>: Splits the current track into several monophonic tracks. This is useful when recording a polyphonic instrument (such as a guitar) where each note should be placed in its own track.
+  <LI><b>Split track into several tracks by MIDI channel</b>: Splits the current track into separate tracks according to the MIDI channel each note was recorded on. Each new track keeps the same instrument and is assigned its recorded MIDI channel. This only works for notes recorded from MIDI.
   <LI><b>Note quantization</b>: Quantizes the notes in the current track. Use the "Quantitize" tab in the <a href="index.html?page=editor">Edit</a> tab to adjust the quantization settings.
 </UL>
 

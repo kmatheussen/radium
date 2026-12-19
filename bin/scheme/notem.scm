@@ -783,7 +783,8 @@
   (define glissando-layout (create-notem-layout (create-keybinding-button "Apply glissando between two notes" "ra:glissando")))
   
   (define monophonic-layout (create-notem-layout (create-keybinding-button "Make track monophonic" "ra:make-track-monophonic")
-                                                 (create-keybinding-button "Split track into several monophonic tracks" "ra:split-track-into-monophonic-tracks")))
+                                                 (create-keybinding-button "Split track into several monophonic tracks" "ra:split-track-into-monophonic-tracks")
+                                                 (create-keybinding-button "Split track into tracks by MIDI channel" "ra:split-track-by-midi-channel")))
 
   (define distribute-notes-evenly-layout (create-notem-layout (<gui> :checkbox "Keep note durations"
                                                                      *default-keep-note-durations*

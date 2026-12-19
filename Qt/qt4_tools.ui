@@ -59,6 +59,25 @@
        </widget>
       </item>
       <item>
+       <widget class="QGroupBox" name="split_by_midi_channel_group">
+        <property name="title">
+         <string>Split by MIDI channel</string>
+        </property>
+        <layout class="QHBoxLayout" name="horizontalLayout_split_by_midi_channel">
+         <item>
+          <widget class="QToolButton" name="split_by_midi_channel_button">
+           <property name="toolTip">
+            <string>Split the current track into separate tracks according to the MIDI channel each note was recorded on. Each new track keeps the same instrument and is assigned its recorded MIDI channel.</string>
+           </property>
+           <property name="text">
+            <string>Split track into several tracks by MIDI channel</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item>
        <widget class="QGroupBox" name="mmagroup">
         <property name="sizePolicy">
          <sizepolicy hsizetype="Minimum" vsizetype="Minimum">

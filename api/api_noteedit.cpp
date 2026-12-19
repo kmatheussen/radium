@@ -398,6 +398,32 @@ void setNoteContinueNextBlock(bool continuenextblock, dyn_t dynnote, int tracknu
   note->noend = continuenextblock?1:0;
 }
 
+int getNoteCh(dyn_t dynnote, int tracknum, int blocknum, int windownum)
+{
+	struct Notes *note = getNoteFromNum(windownum, blocknum, tracknum, dynnote);
+
+	if (note==NULL)
+		return -1;
+
+	return note->ch;
+}
+
+void setNoteCh(int ch, dyn_t dynnote, int tracknum, int blocknum, int windownum)
+{
+	struct Notes *note = getNoteFromNum(windownum, blocknum, tracknum, dynnote);
+
+	if (note==NULL)
+		return;
+
+	if (ch < -1 || ch > 15)
+	{
+		handleError("setNoteCh: ch must be -1 or between 0 and 15. Found %d", ch);
+		return;
+	}
+
+	note->ch = ch;
+}
+
 int addNote(float notevalue,
             float velocity,
             Place start,

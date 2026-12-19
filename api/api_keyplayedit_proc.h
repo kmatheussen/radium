@@ -13,7 +13,8 @@ extern LANGSPEC void NoteInput_note_on(int source,
                                        float notenum,
                                        float velocity,
                                        bool polyphonic,
-                                       bool is_repeat);
+                                       bool is_repeat,
+                                       int midi_channel);
 
 extern LANGSPEC void NoteInput_note_off(int source,
                                         struct Tracker_Windows *window,

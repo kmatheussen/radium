@@ -355,6 +355,117 @@ void TRACK_make_monophonic_destructively_CurrPos(struct Tracker_Windows *window)
 
 
 
+int TRACK_split_by_midi_channel(struct Tracker_Windows *window, struct WBlocks *wblock, struct WTracks *wtrack)
+{
+	PlayStop();
+
+	struct Tracks *track = wtrack->track;
+
+	bool channel_seen[16] = {};
+	bool has_untagged = false;
+	int num_channel_groups = 0;
+
+	for(struct Notes *note = track->notes; note != NULL; note = NextNote(note))
+	{
+		if (note->ch >= 0 && note->ch < 16)
+		{
+			if (channel_seen[note->ch] == false)
+			{
+				channel_seen[note->ch] = true;
+				num_channel_groups++;
+			}
+		}
+		else
+		{
+			has_untagged = true;
+		}
+	}
+
+	if (num_channel_groups == 0)
+		return 0; // No notes with MIDI channel information.
+
+	if (num_channel_groups == 1 && has_untagged == false)
+		return 1; // Only notes from one MIDI channel.
+
+	ADD_UNDO(Block_CurrPos(window));
+
+	struct Notes *channel_notes[16] = {};
+	struct Notes *untagged_notes = NULL;
+
+	struct Notes *notes = track->notes;
+	track->notes = NULL;
+
+	while(notes != NULL)
+	{
+		struct Notes *next = NextNote(notes);
+
+		if (notes->ch >= 0 && notes->ch < 16)
+			ListAddElement3_a(&channel_notes[notes->ch], &notes->l);
+		else
+			ListAddElement3_a(&untagged_notes, &notes->l);
+
+		notes = next;
+	}
+
+	int channels[16];
+	int num_channels = 0;
+
+	for(int ch = 0; ch < 16; ch++)
+	{
+		if (channel_notes[ch] != NULL)
+			channels[num_channels++] = ch;
+	}
+
+	R_ASSERT(num_channels == num_channel_groups);
+
+	const int num_new_tracks = has_untagged ? num_channels : num_channels - 1;
+	int original_channel = -1;
+	struct Notes *original_notes = untagged_notes;
+
+	if (has_untagged == false)
+	{
+		original_channel = channels[0];
+		original_notes = channel_notes[original_channel];
+		channel_notes[original_channel] = NULL;
+	}
+
+	struct WTracks *wtrack_copy = CB_CopyTrack(wblock, wtrack);
+	VECTOR_clean(&wtrack_copy->track->fxs);
+
+	if (num_new_tracks > 0)
+		InsertTracks(window, wblock, wtrack->l.num + 1, num_new_tracks);
+
+	track->notes = original_notes;
+	if (original_channel >= 0)
+		ATOMIC_SET(track->midi_channel, original_channel);
+
+	int new_track_index = 0;
+
+	for(int ch = 0; ch < 16; ch++)
+	{
+		if (channel_notes[ch] == NULL)
+			continue;
+
+		R_ASSERT(new_track_index < num_new_tracks);
+
+		struct WTracks *towtrack = (struct WTracks*)ListFindElement1(&wblock->wtracks->l, wtrack->l.num + 1 + new_track_index);
+		R_ASSERT(towtrack != NULL);
+
+		co_CB_PasteTrack(wblock, wtrack_copy, towtrack);
+
+		towtrack->track->notes = channel_notes[ch];
+		ATOMIC_SET(towtrack->track->midi_channel, ch);
+
+		new_track_index++;
+	}
+
+	R_ASSERT(new_track_index == num_new_tracks);
+
+	window->must_redraw = true;
+
+	return 2;
+}
+
 bool TRACK_split_into_monophonic_tracks(struct Tracker_Windows *window, struct WBlocks *wblock, struct WTracks *wtrack){
   
   PlayStop(); // This function is too chaotic. Don't bother pausing player.

@@ -30,5 +30,6 @@ extern LANGSPEC struct Tracks *TRACK_create(int tracknum);
 extern LANGSPEC void AppendTrack(struct Blocks *block);
 extern LANGSPEC void TRACK_make_monophonic_destructively(struct Tracks *track);
 extern LANGSPEC bool TRACK_split_into_monophonic_tracks(struct Tracker_Windows *window, struct WBlocks *wblock, struct WTracks *wtrack);
+extern LANGSPEC int TRACK_split_by_midi_channel(struct Tracker_Windows *window, struct WBlocks *wblock, struct WTracks *wtrack);
 
 #endif

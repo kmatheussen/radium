@@ -394,6 +394,11 @@ public slots:
   void on_split_track_button_clicked(){
     splitTrackIntoMonophonicTracks(-1,-1,-1);
   }
+
+	void on_split_by_midi_channel_button_clicked()
+	{
+		splitTrackByMidiChannel(-1,-1,-1);
+	}
 };
 
 }

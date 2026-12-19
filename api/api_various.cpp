@@ -1996,6 +1996,30 @@ void splitTrackIntoMonophonicTracks(int tracknum, int blocknum, int windownum){
   if (TRACK_split_into_monophonic_tracks(window, wblock, wtrack)==false)
     GFX_Message2(NULL, true, "Track #%d is already monophonic", tracknum);
 }
+
+void splitTrackByMidiChannel(int tracknum, int blocknum, int windownum)
+{
+	struct Tracker_Windows *window=NULL;
+	struct WTracks *wtrack;
+	struct WBlocks *wblock;
+
+	wtrack=getWTrackFromNumA(
+		windownum,
+		&window,
+		blocknum,
+		&wblock,
+		tracknum
+		);
+
+	if(wtrack==NULL) return;
+
+	int result = TRACK_split_by_midi_channel(window, wblock, wtrack);
+
+	if (result == 0)
+		GFX_Message2(NULL, true, "Track #%d has no MIDI channel information.\n\nMIDI channel information is only available for notes recorded from MIDI.", wtrack->l.num);
+	else if (result == 1)
+		GFX_Message2(NULL, true, "Track #%d only contains notes from one MIDI channel.", wtrack->l.num);
+}
   
 void splitBlock(int windownum){
   struct Tracker_Windows *window=getWindowFromNum(windownum);if(window==NULL) return;
