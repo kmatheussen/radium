@@ -964,7 +964,12 @@ private:
 		  + "Fix ONLY the issues listed above and respond with ONLY the complete "
 		    "corrected Faust program. For example: remove a UI control that is "
 		    "declared but never used, or replace dry/wet mix math that cancels "
-		    "out. Do not change anything else.\n\n"
+		    "out. If a requested control is only used by a dead helper (e.g. a "
+		    "vowel selector feeding unreferenced formant definitions), either wire "
+		    "that helper's value into the signal path or remove the control and "
+		    "every helper that depends only on it; do not merely rename dead "
+		    "definitions. When removing a dead definition, also remove any "
+		    "definitions that become unused. Do not change anything else.\n\n"
 		  + "The original request was: " + _llm_original_prompt;
 
 		const std::shared_ptr<std::atomic_bool> cancel = start_llm_request();

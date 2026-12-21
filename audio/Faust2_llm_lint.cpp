@@ -2634,7 +2634,7 @@ static QList<Faust2DefSpan> faust2_collect_def_spans(const QString &code)
 {
 	QList<Faust2DefSpan> spans;
 	const QStringList lines = code.split('\n');
-	const QRegularExpression def_re(QStringLiteral("^\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*=(.*)$"));
+	const QRegularExpression def_re(QStringLiteral("^\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?:\\([^)]*\\))?\\s*=(.*)$"));
 	bool in_block_comment = false;
 	int depth = 0;
 	int start_line = -1;
@@ -2698,10 +2698,38 @@ QString FAUST2_splice_faust_definitions(const QString &current_code, const QStri
 	const QList<Faust2DefSpan> current_spans = faust2_collect_def_spans(current_code);
 	const QList<Faust2DefSpan> fragment_spans = faust2_collect_def_spans(fragment);
 
-	// A complete program: use it wholesale.
+	// A complete program: use it wholesale. But a partial-fix response can
+	// also contain 'process = ...' (when the model changed process plus one
+	// helper) while omitting unchanged definitions from the current program;
+	// treat it as a fragment when it references any current top-level
+	// definition that it does not itself define.
+	bool fragment_has_process = false;
 	for (const Faust2DefSpan &span : fragment_spans)
 	  if (span.name == QStringLiteral("process"))
-	    return fragment;
+	    fragment_has_process = true;
+
+	if (fragment_has_process)
+	{
+		QSet<QString> fragment_names;
+		for (const Faust2DefSpan &span : fragment_spans)
+		  fragment_names.insert(span.name);
+
+		bool missing_current_definition = false;
+		for (const Faust2DefSpan &span : current_spans)
+		{
+			if (span.name == QStringLiteral("process") || fragment_names.contains(span.name))
+			  continue;
+			const QRegularExpression ref_re(QStringLiteral("(?<![a-zA-Z0-9_\\.])%1(?![a-zA-Z0-9_\\.])").arg(QRegularExpression::escape(span.name)));
+			if (ref_re.match(fragment).hasMatch())
+			{
+				missing_current_definition = true;
+				break;
+			}
+		}
+
+		if (!missing_current_definition)
+		  return fragment;
+	}
 
 	const QStringList current_lines = current_code.split('\n');
 	const QStringList fragment_lines = fragment.split('\n');

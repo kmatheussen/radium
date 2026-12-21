@@ -326,6 +326,7 @@ static inline QString build_example_section(const QString &prompt, bool is_effec
 static const char *faust_module_reference =
   "Useful stdfaust.lib modules:\n"
   "  os.      Oscillators: os.osc(freq), os.sawtooth(freq), os.square(freq), os.triangle(freq)\n"
+  "           os.phasor(tablesize, freq): ramp 0..tablesize at freq Hz (tablesize=1 gives 0..1)\n"
   "  fi.      Filters, by type:\n"
   "           Butterworth: fi.lowpass(N, fc), fi.highpass(N, fc),\n"
   "           fi.bandpass(Nh, fl, fu), fi.bandstop(Nh, fl, fu)\n"
@@ -346,7 +347,12 @@ static const char *faust_module_reference =
   "           There is NO Chebyshev, Bessel, or Legendre filter in the\n"
   "           library. If one is requested, use the closest available type\n"
   "           (elliptic/Cauer for Chebyshev) and add a one-line code comment\n"
-  "           stating what was substituted.\n"
+  "           stating what was substituted. To switch between filters with a\n"
+  "           slider, select between the applied SIGNALS (select2 cannot\n"
+  "           select between functions):\n"
+  "           cheby(sig) = select2(mode > 0.5, sig : fi.lowpass6e(freq),\n"
+  "                                             sig : fi.highpass6e(freq));\n"
+  "           process = _,_ : par(i, 2, cheby);\n"
   "  en.      Envelopes: en.adsr(atk, dec, sus, rel, gate), en.ar(atk, rel, gate)\n"
   "  no.      Noises: no.noise (white), no.pink_noise\n"
   "  ef.      Effects: ef.echo(max_duration, duration, feedback),\n"
@@ -376,7 +382,9 @@ static const char *faust_module_reference =
   "           (shimmer(x) = ef.transpose_windowed(2, 2048, shift, x)) the\n"
   "           4th argument is fine because it is one signal expression.\n"
   "           ef.granular(P, dur, ratio, pos, jit, sig): live granulator on\n"
-  "           the input signal (MONO). P = grain voices (4), dur = grain\n"
+  "           the input signal (MONO). P must be a CONSTANT integer (4), never\n"
+  "           a slider (select between fixed-P granulators for a density\n"
+  "           control). dur = grain\n"
   "           duration in seconds, ratio = playback speed inside each grain\n"
   "           (1 = unchanged pitch, 2 = octave up), pos = read position in\n"
   "           seconds behind the write head, jit = random position jitter in\n"
@@ -396,7 +404,25 @@ static const char *faust_module_reference =
   "           and co.limiter_lad_N(N, LD, ceiling, attack, hold, release) -\n"
   "           pass ALL FIVE (or SIX) arguments, then apply with ':'\n"
   "           (sig : co.limiter_lad_stereo(0.01, 1, 0.01, 0.05, 0.2)).\n"
+  "           Expander: co.expander_N_chan(strength, thresh, range, att, hold,\n"
+  "           rel, knee, prePost, link, meter, maxHold, N) - N-channel downward\n"
+  "           expander. strength is 0..1 (NOT a ratio); maxHold must be an\n"
+  "           INTEGER constant in samples (e.g. 2048), N a constant channel\n"
+  "           count (2), and meter a FUNCTION like meter(x) = x; (never 0):\n"
+  "           meter(x) = x;\n"
+  "           process = _,_ : co.expander_N_chan(strength, thresh, range, att, hold, rel, 0, 0, 0.5, meter, 2048, 2);\n"
+  "           The mono gain computer co.peak_expansion_gain_mono_db(maxHold,\n"
+  "           strength, thresh, range, attack, hold, release, knee, prePost)\n"
+  "           takes maxHold FIRST as an INTEGER constant (e.g. 2048, never\n"
+  "           0.1 or a slider), strength 0..1; it outputs a gain in dB, so\n"
+  "           multiply the input by (x : co.peak_expansion_gain_mono_db(...) : ba.db2linear).\n"
   "  re.      Reverbs: re.dattorro_rev_default, re.mono_freeverb(fb1, fb2, damp, spread), re.satrev\n"
+  "           re.springreverb(dwell, blend, tone, tension, springs) is MONO\n"
+  "           1-in/1-out (apply per channel with par(i, 2, ...)); springs = 0/1/2.\n"
+  "           re.stereo_freeverb(fb1, fb2, damp, spread) is stereo in/out: feed\n"
+  "           it a 2-channel signal such as (inL, inR) : re.stereo_freeverb(...),\n"
+  "           NOT one mono channel (inL : re.stereo_freeverb(...) is an arity\n"
+  "           error). Use re.mono_freeverb(...) per channel for mono signals.\n"
   "           re.dattorro_rev(pre_delay, bw, i_diff1, i_diff2, decay, d_diff1,\n"
   "           d_diff2, damping): pre_delay is in SAMPLES (use\n"
   "           pre_delay * ma.SR), not seconds.\n"
@@ -414,6 +440,10 @@ static const char *faust_module_reference =
   "           process = _,_ <: (par(i, 2, *(1 - mix))),\n"
   "                            (reverb : par(i, 2, *(mix))) :> _,_;\n"
   "  de.      Delays: de.delay(max_delay, delay_time)\n"
+  "           de.sdelay(n, it, d): smoothed delay; it is the interpolation/crossfade\n"
+  "           time in SAMPLES and MUST be > 0 (e.g. 1024); it=0 divides by zero\n"
+  "           ('division by 0 in -1 / 0'). For a continuously moving delay time\n"
+  "           use de.fdelay(n, d) or de.delay(n, d).\n"
   "  pf.      Flangers: pf.flanger_mono(dmax, curdel, depth, fb, invert),\n"
   "           pf.flanger_stereo(dmax, curdel1, curdel2, depth, fb, invert) -\n"
   "           dmax/curdel are in SAMPLES (10-30 ms typical: 0.03 * ma.SR),\n"
@@ -458,6 +488,17 @@ static const char *faust_module_reference =
   "           mi.nlPluck(2000.0, 1.0, 0.2, 0.0, 0.0, exc, 0.0) :> _)\n"
   "           or process both outputs. x1/x2 are the input signals (the last\n"
   "           two arguments); pass ALL arguments.\n"
+  "  fa.      Fastmath approximations for audio-rate math: fa.fsin(x), fa.fcos(x),\n"
+  "           fa.ftanh(x), fa.fexp(x), fa.flog(x), fa.fexp2(x) (see symbol table).\n"
+  "  aa.      Antialiased wavefolders/saturators: aa.sineFold2(t, r, x),\n"
+  "           aa.triangleFold2(t, r, x), aa.sinarctanStable(x) (apply with ':').\n"
+  "  pt.      Pink Trombone vocal tract: pt.pinkTrombone(freq, tenseness, voiced,\n"
+  "           wobble, tongueIndex, tongueDiameter, cIndex, cDiameter, cActive, nasal).\n"
+  "  ve.      Vintage effects / vocoder: ve.mxrPhase90(rate), ve.fulltoneOCD(drive,\n"
+  "           tone, volume, hp), ve.vocoder(nBands, att, rel, BWRatio, source, excitation).\n"
+  "           The vocoder module is ve. (vaeffects.lib), NOT vo.; nBands is a\n"
+  "           constant integer (e.g. 16). For a 2-in/2-out stereo effect:\n"
+  "           process = _,_ : ve.vocoder(16, att, rel, bw) <: _,_;\n"
   "\n"
   "Faust Dev 2 conventions:\n"
   "  - Always import stdfaust.lib and define 'process'.\n"
@@ -483,11 +524,14 @@ static const char *faust_module_reference =
   "    sets them directly, and smoothing gate breaks note timing while\n"
   "    smoothing freq adds an unwanted glide. A lone 'freq' or 'gain'\n"
   "    slider in an effect is a normal slider and can be smoothed.\n"
-  "    EXCEPTION: do NOT smooth parameters that control delay lengths\n"
-  "    (e.g. the 'spread' argument of re.mono_freeverb/re.stereo_freeverb\n"
-  "    and delay-time/max-delay arguments of de.* / pf.*): smoothing them\n"
-  "    hides their range from the compiler and gives an 'invalid delay\n"
-  "    parameter range' error. Leave those sliders unsmoothed.\n"
+  "    EXCEPTION: do NOT smooth parameters that control delay lengths or\n"
+  "    hold times (e.g. the 'spread' argument of re.mono_freeverb/\n"
+  "    re.stereo_freeverb, delay-time/max-delay arguments of de.* / pf.*,\n"
+  "    and hold/time arguments of ef.gate_mono, ef.gate_gain_mono,\n"
+  "    co.expander_N_chan / co.expanderSC_N_chan, co.peak_expansion_gain_mono_db):\n"
+  "    smoothing them hides their range from the compiler and gives an\n"
+  "    'invalid delay parameter range' or 'possible negative values ...\n"
+  "    delay expression' error. Leave those sliders unsmoothed.\n"
   "  - Filter parameters must stay in their stable range for ALL slider\n"
   "    positions. fi.bandpass(Nh, fl, fu) and fi.bandstop require fl < fu\n"
   "    strictly and fu < SR/2; a zero or inverted width produces NaN that\n"
@@ -499,6 +543,20 @@ static const char *faust_module_reference =
   "    0 < fc < SR/2.\n"
   "  - Every slider must actually be used by the program - never define a\n"
   "    slider that nothing references.\n"
+  "  - Faust has NO tuple-destructuring assignment: '(fL, fR) = ...;'\n"
+  "    is a syntax error. Return a pair from a function body instead:\n"
+  "    filtered(inL, inR) = (fL, fR) with { ... }; or write separate mono\n"
+  "    helpers. To take one channel out of a 2-channel signal use a\n"
+  "    TWO-input selector: 'wetL = wetPair : _, !;' and\n"
+  "    'wetR = wetPair : !, _;'. NEVER write '_, !, _' or '!, _, _' -\n"
+  "    those are 3-input selectors and give an arity error.\n"
+  "  - Never pass a bare '_' as an argument to a helper whose parameter is\n"
+  "    used more than once (especially inside par): every occurrence of the\n"
+  "    parameter becomes another process input (e.g. par(i, 2, helper(_, _))\n"
+  "    with 16 bands can need 64 inputs). Bind the input once in process and\n"
+  "    pass named signals; for a stereo effect write ONE helper with two\n"
+  "    parameters and call it once (process = _,_ : helper;) instead of\n"
+  "    wrapping the helper in par with bare '_' arguments.\n"
   "  - For stereo output use: process = ... <: _,_;\n"
   "  - To use the input channels separately, bind each with its own def:\n"
   "    main = _; key = _; - each bare reference consumes its own input\n"
@@ -640,6 +698,11 @@ static const char *faust_module_reference =
   "    gated = audio * gain;\n"
   "    Do NOT gate the key and mix it back into the output - the key then\n"
   "    leaks into the signal and the gate is inaudible at full wet.\n"
+  "    For a gated reverb, run the reverb and gate the WET signal per\n"
+  "    channel with ef.gate_mono(...) (or multiply by ef.gate_gain_mono(...));\n"
+  "    ba.pulse_countdown_loop(n, trig) requires n to be a CONSTANT integer,\n"
+  "    never a slider-derived signal (e.g. gateHold = int(ma.SR * gate_time)\n"
+  "    with gate_time a slider fails with 'recursive composition A~B').\n"
   "  - The ORDER argument of fi.lowpass/fi.highpass/fi.bandpass/fi.bandstop\n"
   "    MUST be a constant integer (1-4). Never pass a slider or a signal:\n"
   "    'string_lp_order = hslider(\"lp order\", 2, 1, 4, 1);\n"
@@ -647,8 +710,10 @@ static const char *faust_module_reference =
   "    variable-order filter and it can consume tens of GB of memory and\n"
   "    never finish (observed: 21 GB, 26 minutes). If the order should be\n"
   "    adjustable, select between a few CONSTANT-order filters:\n"
-  "    lp = select2(order < 1.5, fi.lowpass(1, fc),\n"
-  "                 select2(order < 2.5, fi.lowpass(2, fc), fi.lowpass(4, fc)));\n"
+  "    lp(sig) = select2(order < 1.5, sig : fi.lowpass(1, fc),\n"
+  "                 select2(order < 2.5, sig : fi.lowpass(2, fc),\n"
+  "                                 sig : fi.lowpass(4, fc)));\n"
+  "    process = _,_ : par(i, 2, lp);\n"
   "  - An equalizer sums parallel bands. Fan the input to all bands with\n"
   "    the split '<:' and sum the results with the merge ':>':\n"
   "    lp_gain = hslider(\"low gain\", 0, -24, 24, 0.1) : si.smooth(ba.tau2pole(0.010));\n"
@@ -801,8 +866,29 @@ static const char *faust_module_reference =
   "    fn)' is an arity error). Call the helper as 'process = _,_ : stereo;'\n"
   "    or 'stereo(inL, inR)' with the two bound signals.\n"
   "  - Dry/wet mixing: signal : ef.dryWetMixer(wet_amount, effect).\n"
+  "  - ro.interleave(2, 2) takes FOUR channels (two stereo pairs), never one\n"
+  "    stereo pair: a 2-channel signal needs no interleave. Do not write\n"
+  "    '(dryL, dryR) : ro.interleave(2, 2) : par(i, 2, +)' (2 outputs into 4\n"
+  "    inputs) or '_,_ : par(i, 2, f), par(i, 2, g)' (a tuple of two 2-channel\n"
+  "    processors has 4 inputs). For a stereo dry/wet effect use\n"
+  "    process = _,_ : ef.dryWetMixer(wet, par(i, 2, effect)); or\n"
+  "    ((dryL, dryR), (wetL, wetR)) : ro.interleave(2, 2) : par(i, 2, +).\n"
   "  - Conditional selection: ba.if(cond, then_value, else_value) or\n"
-  "    select2(cond, else_value, then_value).\n"
+  "    select2(cond, else_value, then_value). select2 takes exactly 3\n"
+  "    SCALAR signals - never FUNCTIONS and never multi-channel tuples.\n"
+  "    Do NOT write select2(cond, fi.lowpass(2, fc), fi.highpass(2, fc))\n"
+  "    (functions: gives 2+ inputs) or select2(cond, stereoA, stereoB)\n"
+  "    ('too much arguments: 5, instead of 3'). Apply the signal inside each\n"
+  "    branch instead: f(sig) = select2(cond, sig : fi.lowpass(2, fc),\n"
+  "                                     sig : fi.highpass(2, fc));\n"
+  "    or select per channel: outL = select2(cond, aL, bL);\n"
+  "    outR = select2(cond, aR, bR); (then (outL, outR) is stereo).\n"
+  "    A ':' composition whose right side contains a comma (e.g. 'g : _, !')\n"
+  "    MUST be parenthesized when passed to select2: select2(cond, (g : _, !),\n"
+  "    (h : _, !)) - without the parens the comma binds tighter than ':' and\n"
+  "    select2 gets too many arguments. Parenthesizing all branch expressions\n"
+  "    is always safe; hoisting named definitions (gL = g : _, !; ...;\n"
+  "    select2(cond, gL, hL)) also works.\n"
   "  - A checkbox has NO default-value argument: 'checkbox(\"X\")' starts at\n"
   "    0. To have an option ENABLED by default, invert a checkbox:\n"
   "    note_c = 1 - checkbox(\"disable C\");  (the control reads 'off' in the\n"
@@ -865,6 +951,13 @@ static const char *faust_module_reference =
   "    sweep = freq * (1 + 0.3 * en.ar(0.1, 0.3, gate));\n"
   "    voice = ((os.sawtooth(sweep) + 0.2 * no.noise) : fi.bandpass(2, 500, 4000))\n"
   "            * en.ar(0.02, 0.4, gate);\n"
+  "  - For a vowel/formant-morph synth (ah/ee/oo selector), wire the\n"
+  "    selector into the SOUND path: compute the formant frequencies with\n"
+  "    select2 chains and use dynamic resonant filters fi.resonbp(fc, Q, gain)\n"
+  "    or fi.peak_eq(gain, fc, Q), or morph the fixed-band gains; sum the\n"
+  "    bands through the envelope. Never leave vowel/formant definitions\n"
+  "    (m1/m2/f2_ah/ff2 ...) unreferenced by process - the selector then does\n"
+  "    nothing and the dead-code check flags it.\n"
   "  - For a simple on/off sound without an envelope, multiply by gate:\n"
   "    output = sound * gate;\n"
   "  - Smooth every user slider with si.smooth(ba.tau2pole(0.010)) (a 10 ms\n"
@@ -1321,11 +1414,13 @@ inline const FaustLibraryIndex &get_library_index(void)
 	// them.
 	static const QSet<QString> compact_modules =
 	{
+		QStringLiteral("aa"), // aanl (ADAA wavefolders)
 		QStringLiteral("ba"), // basics
 		QStringLiteral("co"), // compressors
 		QStringLiteral("de"), // delays
 		QStringLiteral("ef"), // misceffects
 		QStringLiteral("en"), // envelopes
+		QStringLiteral("fa"), // fastmath
 		QStringLiteral("fi"), // filters
 		QStringLiteral("it"), // interpolators
 		QStringLiteral("ma"), // maths
@@ -1333,11 +1428,13 @@ inline const FaustLibraryIndex &get_library_index(void)
 		QStringLiteral("no"), // noises
 		QStringLiteral("os"), // oscillators
 		QStringLiteral("pf"), // phaflangers
+		QStringLiteral("pt"), // pinktrombone
 		QStringLiteral("qu"), // quantizers
 		QStringLiteral("re"), // reverbs
 		QStringLiteral("ro"), // routes
 		QStringLiteral("si"), // signals
 		QStringLiteral("so"), // soundfiles
+		QStringLiteral("ve"), // vaeffects (vocoder, vintage pedals)
 	};
 
 	QStringList compact_symbols;
@@ -2065,7 +2162,57 @@ static inline QString summarize_faust_error(const QString &error)
 	QString text = truncate_faust_error(error);
 
 	QString hint;
-	if (is_arity_error(error))
+	if (error.contains(QStringLiteral("too much arguments")) && error.contains(QStringLiteral("select2")))
+	{
+		hint = "select2(cond, x0, x1) takes exactly 3 SCALAR signals. If x0/x1 are "
+		  "multi-channel/stereo signals or FUNCTIONS, the compiler reports 'too much "
+		  "arguments: 5, instead of 3' or an arity mismatch. Apply select2 PER CHANNEL "
+		  "(outL = select2(cond, aL, bL); outR = select2(cond, aR, bR);) and never pass "
+		  "filter/effect functions as select2 values - apply the signal inside each "
+		  "branch: f(sig) = select2(cond, sig : fi.lowpass6e(freq), sig : "
+		  "fi.highpass6e(freq)); process = _,_ : par(i, 2, f). A ':' composition "
+		  "whose right side contains a comma (e.g. 'g : _, !') MUST be parenthesized "
+		  "when passed to select2: select2(cond, (g : _, !), (h : _, !)) - otherwise "
+		  "the comma binds tighter and select2 gets too many arguments. Hoist named "
+		  "defs (gL = g : _, !; ...; select2(cond, gL, hL)) instead.";
+	}
+	else if (error.contains(QStringLiteral("out of domain in log")) || error.contains(QStringLiteral("compressors.lib:")))
+	{
+		hint = "This comes from a compressor/expander library function called with "
+		  "wrong arguments. co.peak_expansion_gain_mono_db(maxHold, strength, thresh, "
+		  "range, attack, hold, release, knee, prePost) takes maxHold FIRST as an "
+		  "INTEGER constant in samples (e.g. 2048 - never 0.1 or a slider) and "
+		  "strength 0..1 (NOT a ratio). Prefer the full processor "
+		  "co.expander_N_chan(strength, thresh, range, att, hold, rel, knee, prePost, "
+		  "link, meter, maxHold, N) with a FUNCTION meter (meter(x) = x;) and "
+		  "constant maxHold/N: process = _,_ : co.expander_N_chan(strength, thresh, "
+		  "range, att, hold, rel, 0, 0, 0.5, meter, 2048, 2);";
+	}
+	else if (error.contains("division by 0"))
+	{
+		hint = "A library function is dividing by a compile-time zero constant. "
+		  "The common cause is de.sdelay(n, it, d) with interpolation time it=0 "
+		  "(use a positive it such as 1024, or de.fdelay(n, d) for a continuously "
+		  "moving delay time). Also check explicit divisions by expressions whose "
+		  "slider range includes zero (e.g. 1 / x) - add a small offset or use a "
+		  "nonzero range.";
+	}
+	else if ((error.contains("outputs [2]") && error.contains("inputs [4]"))
+	         || error.contains("route(4,4") || error.contains("route(4, 4"))
+	{
+		hint = "A 2-channel signal is being fed into a 4-input expression. The usual "
+		  "causes: (1) ro.interleave(2, 2) takes FOUR channels (two stereo pairs), "
+		  "NOT one stereo pair - a 2-channel signal needs no interleave; for a "
+		  "stereo dry/wet mix use ((dryL, dryR), (wetL, wetR)) : ro.interleave(2, 2) "
+		  ": par(i, 2, +), or process = _,_ : ef.dryWetMixer(wet, par(i, 2, effect)); "
+		  "(note ef.dryWetMixer takes the effect as a function, not a signal); "
+		  "(2) process = _,_ : par(i, 2, f), par(i, 2, g) feeds 2 channels into a "
+		  "tuple of two 2-channel processors (4 inputs) - fan out with '<:' or use "
+		  "the dry/wet recipe instead. Check the process definition and any "
+		  "(dryL, dryR) tuple: interleave(2, 2) needs two stereo pairs to form 4 "
+		  "channels.";
+	}
+	else if (is_arity_error(error))
 	{
 		hint =
 		  "This is an argument-count (arity) mismatch: a function is called "
@@ -2153,16 +2300,19 @@ static inline QString summarize_faust_error(const QString &error)
 		  "a symbol that the imported libraries already define (stdfaust.lib "
 		  "defines the library aliases sf, os, ma, fi, ...). Rename it.";
 	}
-	else if (error.contains("invalid delay parameter range"))
+	else if (error.contains("invalid delay parameter range") || error.contains("possible negative values"))
 	{
-		hint = "The max-length argument of a de.*/pf.* delay (or the spread "
-		  "argument of re.mono_freeverb/re.stereo_freeverb) must be a "
-		  "provably CONSTANT bound: deriving it from a slider or a signal "
-		  "(or smoothing the freeverb spread slider) makes the compiler "
-		  "unable to prove the delay time stays within it - the error "
-		  "shows 'interval(0, INT_MAX, 0)'. Use a generous constant max "
-		  "length, e.g. de.delay(1.0 * ma.SR, delay_time), and leave "
-		  "freeverb spread sliders unsmoothed.";
+		hint = "The max-length argument of a de.*/pf.* delay (the spread "
+		  "argument of re.mono_freeverb/re.stereo_freeverb, or a hold/time "
+		  "argument feeding a delay in a gate/compressor/expander such as "
+		  "ef.gate_mono, co.expander_N_chan, co.peak_expansion_gain_mono_db) "
+		  "must be a provably CONSTANT or non-negative bound: deriving it "
+		  "from a slider or a signal (or smoothing the slider) makes the "
+		  "compiler unable to prove the delay range/interval - the error "
+		  "shows 'interval(0, INT_MAX, 0)' or 'possible negative values ... "
+		  "used in delay expression'. Use a generous constant max length, "
+		  "e.g. de.delay(1.0 * ma.SR, delay_time), and leave those sliders "
+		  "unsmoothed.";
 	}
 	else if (error.contains("endless evaluation cycle"))
 	{
@@ -2505,12 +2655,14 @@ static inline QString lint_faust_code(const QString &code)
 		static const QSet<QString> library_aliases =
 		{
 			QStringLiteral("aa"), QStringLiteral("sf"), QStringLiteral("an"),
-			QStringLiteral("ba"), QStringLiteral("co"), QStringLiteral("de"),
-			QStringLiteral("dm"), QStringLiteral("dx"), QStringLiteral("en"),
-			QStringLiteral("fd"), QStringLiteral("fi"), QStringLiteral("ho"),
-			QStringLiteral("it"), QStringLiteral("ma"), QStringLiteral("mi"),
-			QStringLiteral("ef"), QStringLiteral("os"), QStringLiteral("no"),
-			QStringLiteral("pf"), QStringLiteral("pl"), QStringLiteral("pm"),
+			QStringLiteral("ba"), QStringLiteral("co"), QStringLiteral("db"),
+			QStringLiteral("de"), QStringLiteral("dm"), QStringLiteral("dx"),
+			QStringLiteral("en"), QStringLiteral("fa"), QStringLiteral("fd"),
+			QStringLiteral("fi"), QStringLiteral("ho"), QStringLiteral("hy"),
+			QStringLiteral("it"), QStringLiteral("la"), QStringLiteral("ma"),
+			QStringLiteral("mi"), QStringLiteral("mo"), QStringLiteral("ef"),
+			QStringLiteral("os"), QStringLiteral("no"), QStringLiteral("pf"),
+			QStringLiteral("pl"), QStringLiteral("pt"), QStringLiteral("pm"),
 			QStringLiteral("qu"), QStringLiteral("rm"), QStringLiteral("re"),
 			QStringLiteral("ro"), QStringLiteral("sp"), QStringLiteral("si"),
 			QStringLiteral("so"), QStringLiteral("sy"), QStringLiteral("ve"),
@@ -3111,12 +3263,238 @@ static inline QString lint_faust_code(const QString &code)
 					const QString name = it.next().captured(1);
 					if (ui_names.contains(name))
 					{
-						findings.append(QString("Line %1: '%2' is a slider/signal but it is passed as the filter ORDER - the order must be a CONSTANT integer (1-4). A signal order makes the compiler build a variable-order filter and it can run out of memory and never finish. Use a constant ('fi.lowpass(2, fc)'), or select between constant orders with select2: lp = select2(order < 1.5, fi.lowpass(1, fc), fi.lowpass(2, fc));").arg(line_no).arg(name));
+						findings.append(QString("Line %1: '%2' is a slider/signal but it is passed as the filter ORDER - the order must be a CONSTANT integer (1-4). A signal order makes the compiler build a variable-order filter and it can run out of memory and never finish. Use a constant ('fi.lowpass(2, fc)'), or select between constant-order filter FUNCTIONS by applying the signal inside each select2 branch: lp(sig) = select2(order < 1.5, sig : fi.lowpass(1, fc), select2(order < 2.5, sig : fi.lowpass(2, fc), sig : fi.lowpass(4, fc))); process = _,_ : par(i, 2, lp);").arg(line_no).arg(name));
 						break;
 					}
 				}
 				line_no++;
 			}
+		}
+	}
+
+	// 6f2) ba.pulse_countdown_loop(n, trig) needs n to be a compile-time
+	// constant; a slider-derived n (directly or through a helper such as
+	// gateHoldCount = int(ma.SR * gate_time)) makes the internal feedback
+	// composition fail with 'recursive composition A~B'.
+	{
+		QSet<QString> ui_names;
+		const QRegularExpression ui_re(QStringLiteral("^\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*=\\s*(?:hslider|vslider|nentry|checkbox|button)\\s*\\("));
+		QHash<QString, QString> rhs_by_name;
+		const QRegularExpression simple_def_re(QStringLiteral("^\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*=\\s*(.+)$"));
+		for (const QString &line_text : masked.split('\n'))
+		{
+			const QRegularExpressionMatch m = ui_re.match(line_text);
+			if (m.hasMatch())
+			  ui_names.insert(m.captured(1));
+			const QRegularExpressionMatch dm = simple_def_re.match(line_text);
+			if (dm.hasMatch())
+			  rhs_by_name.insert(dm.captured(1), dm.captured(2));
+		}
+		for (bool changed = true; changed; )
+		{
+			changed = false;
+			for (auto it = rhs_by_name.constBegin(); it != rhs_by_name.constEnd(); ++it)
+			{
+				if (ui_names.contains(it.key()))
+				  continue;
+				for (const QString &ui_name : ui_names)
+				{
+					if (QRegularExpression(QStringLiteral("(?<![a-zA-Z0-9_\\.])%1(?![a-zA-Z0-9_\\.])").arg(QRegularExpression::escape(ui_name))).match(it.value()).hasMatch())
+					{
+						ui_names.insert(it.key());
+						changed = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!ui_names.isEmpty())
+		{
+			const QRegularExpression pcl_re(QStringLiteral("\\bba\\.pulse_countdown_loop\\s*\\("));
+			QRegularExpressionMatchIterator it = pcl_re.globalMatch(masked);
+			while (it.hasNext())
+			{
+				const QRegularExpressionMatch m = it.next();
+				const int open = masked.indexOf('(', m.capturedStart());
+				if (open < 0)
+				  continue;
+				int depth = 0;
+				int start = open + 1;
+				QString first_arg;
+				for (int pos = open; pos < masked.size(); pos++)
+				{
+					const QChar ch = masked.at(pos);
+					if (ch == '(')
+					  depth++;
+					else if (ch == ')')
+					{
+						depth--;
+						if (depth == 0)
+						{
+							if (first_arg.isEmpty())
+							  first_arg = masked.mid(start, pos - start).trimmed();
+							break;
+						}
+					}
+					else if (ch == ',' && depth == 1)
+					{
+						first_arg = masked.mid(start, pos - start).trimmed();
+						break;
+					}
+				}
+				bool uses_ui = QRegularExpression(QStringLiteral("(?:hslider|vslider|nentry|checkbox|button)\\s*\\(")).match(first_arg).hasMatch();
+				for (const QString &ui_name : ui_names)
+				{
+					if (QRegularExpression(QStringLiteral("(?<![a-zA-Z0-9_\\.])%1(?![a-zA-Z0-9_\\.])").arg(QRegularExpression::escape(ui_name))).match(first_arg).hasMatch())
+					{
+						uses_ui = true;
+						break;
+					}
+				}
+				if (uses_ui)
+				{
+					const int line = masked.left(m.capturedStart()).count('\n') + 1;
+					findings.append(QString("Line %1: ba.pulse_countdown_loop(n, trig) needs n to be a compile-time CONSTANT integer; here n depends on a slider/control. A slider-derived n makes the internal feedback composition fail ('recursive composition A~B'). For an adjustable gate/hold time use ef.gate_mono(thresh, att, hold, rel) or ef.gate_gain_mono(...), or keep n a fixed integer constant.").arg(line));
+					break;
+				}
+			}
+		}
+	}
+
+	// 6g) A 3-input channel selector ('_, !, _' or '!, _, _') is an arity
+	// error: a '_/!' selector takes exactly 2 inputs. To take the left
+	// channel of a 2-channel signal use 'sig : _, !'; for the right channel
+	// 'sig : !, _'. (Observed repeatedly on stereo dry/wet helpers.)
+	{
+		const QRegularExpression bad_sel_re(QStringLiteral(":\\s*(?:_\\s*,\\s*!\\s*,\\s*_|!\\s*,\\s*_\\s*,\\s*_)"));
+		QRegularExpressionMatchIterator it = bad_sel_re.globalMatch(masked);
+		while (it.hasNext())
+		{
+			const QRegularExpressionMatch m = it.next();
+			const int line = masked.left(m.capturedStart()).count('\n') + 1;
+			findings.append(QString("Line %1: a '_/!' channel selector with 3 inputs ('_, !, _' or '!, _, _') is an arity error - a '_/!' selector takes exactly TWO inputs. To take the left channel of a 2-channel signal use 'sig : _, !;' and for the right channel 'sig : !, _;'. Keep stereo pairs together in a tuple when possible.").arg(line));
+		}
+	}
+
+	// 6h) select2() on FUNCTIONS: select2 selects scalar SIGNALS, not
+	// partial filter/effect functions. 'select2(cond, fi.lowpass6e(fc),
+	// fi.highpass6e(fc))' gives a 2-input processor ('sequential composition
+	// ... outputs [1] must equal inputs [2]'). Apply the signal inside each
+	// branch instead.
+	{
+		const QHash<QString, int> &param_counts = faust_lint_param_counts();
+		const QRegularExpression s2_re(QStringLiteral("\\bselect2\\s*\\("));
+		const QRegularExpression mod_prefix_re(QStringLiteral("^(fi|pf|re|ef|co|de)\\.[a-zA-Z_][a-zA-Z0-9_]*\\s*\\("));
+		QRegularExpressionMatchIterator it = s2_re.globalMatch(masked);
+		while (it.hasNext())
+		{
+			const QRegularExpressionMatch m = it.next();
+			const int open = masked.indexOf('(', m.capturedStart());
+			if (open < 0)
+			  continue;
+			int depth = 0;
+			int start = open + 1;
+			bool closed = false;
+			QStringList args;
+			for (int pos = open; pos < masked.size(); pos++)
+			{
+				const QChar ch = masked.at(pos);
+				if (ch == '(')
+				  depth++;
+				else if (ch == ')')
+				{
+					depth--;
+					if (depth == 0)
+					{
+						args << masked.mid(start, pos - start).trimmed();
+						closed = true;
+						break;
+					}
+				}
+				else if (ch == ',' && depth == 1)
+				{
+					args << masked.mid(start, pos - start).trimmed();
+					start = pos + 1;
+				}
+			}
+			if (closed && args.size() != 3)
+			{
+				bool has_colon = false;
+				for (int ai = 1; ai < args.size(); ai++)
+					if (args.at(ai).contains(':'))
+					{
+						has_colon = true;
+						break;
+					}
+				if (has_colon)
+				{
+					const int line = masked.left(m.capturedStart()).count('\n') + 1;
+					findings.append(QString("Line %1: select2() sees %2 comma-separated arguments (expected 3) because a ':' composition in its argument (e.g. 'g : _, !') is not parenthesized - the comma binds tighter than ':'. Parenthesize each branch: select2(cond, (g : _, !), (h : _, !)), or hoist named definitions (gL = g : _, !; hL = h : _, !; select2(cond, gL, hL)).").arg(line).arg(args.size()));
+					continue;
+				}
+			}
+			if (!closed || args.size() != 3)
+			  continue;
+			bool bad = false;
+			for (int ai = 1; ai <= 2; ai++)
+			{
+				const QString arg = args.at(ai);
+				if (arg.contains(':'))
+				  continue;
+				const QRegularExpressionMatch pm = mod_prefix_re.match(arg);
+				if (!pm.hasMatch())
+				  continue;
+				const int mo = arg.indexOf('(');
+				int d = 0;
+				int ms = mo + 1;
+				QStringList margs;
+				for (int cp = mo; cp < arg.size(); cp++)
+				{
+					const QChar c = arg.at(cp);
+					if (c == '(')
+					  d++;
+					else if (c == ')')
+					{
+						d--;
+						if (d == 0)
+						{
+							margs << arg.mid(ms, cp - ms).trimmed();
+							break;
+						}
+					}
+					else if (c == ',' && d == 1)
+					{
+						margs << arg.mid(ms, cp - ms).trimmed();
+						ms = cp + 1;
+					}
+				}
+				const QString fn = arg.left(mo).trimmed();
+				const int expected = param_counts.value(fn, -1);
+				if (expected >= 0 && margs.size() > expected)
+				  continue; // likely a signal with the signal passed as an extra arg
+				bad = true;
+				break;
+			}
+			if (bad)
+			{
+				const int line = masked.left(m.capturedStart()).count('\n') + 1;
+				findings.append(QString("Line %1: select2() selects scalar SIGNALS, not functions - one of its value arguments is a partial filter/effect function call (e.g. fi.lowpass(...)). Apply the signal inside each branch: f(sig) = select2(cond, sig : fi.lowpass6e(freq), sig : fi.highpass6e(freq)); process = _,_ : par(i, 2, f);").arg(line));
+			}
+		}
+	}
+
+	// 6i) A bare '_' passed to a function argument inside par(): each
+	// occurrence of the parameter becomes a separate process input (e.g.
+	// par(i, 2, vocoderMono(_, _)) with 16 bands needs 64 inputs). Bind the
+	// input once and pass named signals.
+	{
+		const QRegularExpression par_bare_re(QStringLiteral("\\bpar\\s*\\([^,]+,\\s*[^,]+,\\s*[a-zA-Z_][a-zA-Z0-9_]*\\s*\\([^)]*\\b_\\b[^)]*\\b_\\b[^)]*\\)"));
+		QRegularExpressionMatchIterator it = par_bare_re.globalMatch(masked);
+		while (it.hasNext())
+		{
+			const QRegularExpressionMatch m = it.next();
+			const int line = masked.left(m.capturedStart()).count('\n') + 1;
+			findings.append(QString("Line %1: a bare '_' is passed to a function argument inside par(...). Every occurrence of that parameter becomes another process input (e.g. par(i, 2, vocoderMono(_, _)) with 16 bands needs 64 inputs). Bind the input once in process and pass named signals; for a stereo effect write ONE helper with two parameters and call it once (process = _,_ : helper;) instead of wrapping it in par with bare '_' arguments.").arg(line));
 		}
 	}
 
