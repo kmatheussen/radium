@@ -74,6 +74,13 @@
            </property>
           </widget>
          </item>
+         <item>
+          <widget class="QLabel" name="split_by_midi_channel_note_label">
+           <property name="text">
+            <string>Note: Recorded MIDI channels are not saved; split before reopening the song.</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </widget>
       </item>
