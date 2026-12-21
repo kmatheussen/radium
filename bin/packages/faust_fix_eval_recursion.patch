@@ -8,10 +8,10 @@
  
  #include "boxIdentity.hh"
  #include "boxModulationImplanter.hh"
-@@ -1230,6 +1231,50 @@
- // boxpp expands it as a tree), while a large enough budget keeps the names
- // unchanged for normal programs. The name is truncated to gMaxNameSize anyway.
- static const int MAX_NAME_BOX_NODES = 4096;
+@@ -1295,6 +1296,54 @@
+ // the print budget (nodes and characters) of the argument in a synthesized
+ // definition name f(arg) ; names printed within it are the same as before
+ static const int kApplyNamePrintBudget = 4096;
 +
 +// Maximum nesting depth of recursive applications of a single set of pattern
 +// matching rules. Library functions like fi.lowpass(N, fc) are implemented by
@@ -32,13 +32,16 @@
 +// applications of the same function are all counted.
 +static thread_local map<Tree, int> gPatternMatcherDepth;
 +
-+struct PatternMatcherDepthGuard {
++struct PatternMatcherDepthGuard
++{
 +    Tree fRules;
 +    explicit PatternMatcherDepthGuard(Tree rules)
 +        : fRules(rules)
 +    {
-+        if (++gPatternMatcherDepth[fRules] > MAX_PATTERN_MATCHER_DEPTH) {
-+            if (--gPatternMatcherDepth[fRules] == 0) {
++        if (++gPatternMatcherDepth[fRules] > MAX_PATTERN_MATCHER_DEPTH)
++        {
++            if (--gPatternMatcherDepth[fRules] == 0)
++            {
 +                gPatternMatcherDepth.erase(fRules);
 +            }
 +            stringstream error;
@@ -51,15 +54,16 @@
 +    ~PatternMatcherDepthGuard()
 +    {
 +        map<Tree, int>::iterator it = gPatternMatcherDepth.find(fRules);
-+        if (it != gPatternMatcherDepth.end() && --(it->second) == 0) {
++        if (it != gPatternMatcherDepth.end() && --(it->second) == 0)
++        {
 +            gPatternMatcherDepth.erase(it);
 +        }
 +    }
 +};
  
- /**
-  * Apply a function to a list of arguments.
-@@ -1292,6 +1337,7 @@
+ // Why: eval() memoizes on (expression, environment), so a recursive function
+ // whose recursive calls are syntactically distinct but evaluate to the same
+@@ -1375,6 +1424,7 @@
              if (isClosure(result, body, globalDefEnv, visited, localValEnv)) {
                  // why ??? return simplifyPattern(eval(body, nil, localValEnv));
                  // return eval(body, nil, localValEnv);

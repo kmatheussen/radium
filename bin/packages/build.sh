@@ -112,20 +112,15 @@ setup_build_environment() {
 build_faust() {
 
 	rm -fr faust
-	tar xvzf faust-2.88.0.tar.gz
-	mv faust-2.88.0 faust
+	tar xvzf faust-2.95.5.tar.gz
+	mv faust-2.95.5 faust
 	cd faust
 	
 	#patch -p0 < ../faust_polydsp_fadeout.patch
 	#patch -p0 < ../faust_soundfiles_clickfix.patch
 	patch -p0 < ../faust_soundfile_padding.patch
 	patch -p0 < ../faust_fopenat_nochdir.patch
-	patch -p0 < ../faust_fix_hang.patch
 	patch -p0 < ../faust_fix_eval_recursion.patch
-	patch -p0 < ../faust_fix_apply_memo.patch
-	patch -p0 < ../faust_fix_svg_folding.patch
-	patch -p0 < ../faust_fix_fft_route.patch
-	patch -p0 < ../faust_fix_formant_eval.patch
 	
 	### this line is needed to build on artix
 	#export LIBNCURSES_PATH=$(shell find /usr -name libncursesw_g.a)

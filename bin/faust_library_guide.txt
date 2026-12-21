@@ -7,9 +7,9 @@
 # so the LLM knows what each function is for, not just its signature.
 #
 # Core subset: the functions most commonly used in Faust Dev 2 instruments
-# (oscillators, envelopes, filters, basics, noises, signals, maths, delays,
-# effects, reverbs, compressors, flangers, quantizers, interpolators,
-# motion sensors, hysteresis).
+# (oscillators, envelopes, filters, basics, noises, signals, maths, fastmath,
+# delays, effects, reverbs, compressors, flangers, quantizers, interpolators,
+# motion sensors, hysteresis, wavefolders, vocal tract).
 
 # --- os. Oscillators ---
 os.osc(freq): Sine oscillator. freq in Hz. The standard go-to oscillator.
@@ -47,6 +47,8 @@ os.polyblep_triangle(freq): PolyBLEP anti-aliased triangle. freq in Hz.
 os.sinwaveform(tablesize): Lookup table of one sine cycle (tablesize samples).
 os.coswaveform(tablesize): Lookup table of one cosine cycle.
 os.twin_osc(f, amt, detune, m): Two detuned sawtooth oscillators; amt = detune amount, detune = spread, m = mix.
+os.tosc(freq): Sine oscillator on an exact integer phase; drift-free across precision renders. freq in Hz (rounded to 0.1 Hz).
+os.tphase(N, p): Integer phase accumulator; m(n) = (m(n-1) + p) mod N, exact and drift-free. N = modulus, p = integer step.
 
 # --- en. Envelopes ---
 en.ar(at, rt, gate): Attack/release envelope. at,rt in seconds; gate=1 while held. Ideal for percussive one-shots.
@@ -116,6 +118,12 @@ fi.adaptFIR(N, step, x, d): LMS-adaptive FIR filter; N = taps, step = learning r
 fi.lms(N, mu, x, d): LMS adaptive filter; N = taps, mu = step size.
 fi.nlms(N, mu, x, d): Normalized LMS adaptive filter.
 fi.kalman(N, M, B, R, H, Q, F, reset): Kalman filter; N = state dimension, M = measurement dimension (see filters.lib for the other matrices).
+fi.tf2_tpt(P, S, fq, Np, Nm, nd): Second-order digital filter N(z)/A(z) realized as a trapezoidal state-variable filter; same poles/zeros as tf2 but stable with moving parameters in single precision.
+fi.allpass1_noclip(M, c): First-order direct-form allpass with clipping prevention; output stays within [-M, M]. c = coefficient.
+fi.allpass2_noclip(M, c0, c1): Second-order direct-form allpass with clipping prevention; output stays within [-M, M]. c0, c1 = coefficients.
+fi.tpt_df_fmin: Lowest cutoff (Hz) where the *_tpt_df filters switch from trapezoidal to cheaper direct-form sections (2304 Hz single, 9216 Hz double).
+fi.lowpass_tpt_df(L, N, fc): Nth-order Butterworth lowpass using trapezoidal sections below L (usually fi.tpt_df_fmin) and direct-form sections at/above L.
+fi.highpass_tpt_df(L, N, fc): Nth-order Butterworth highpass using trapezoidal sections below L and direct-form sections at/above L.
 
 # --- ba. Basics ---
 ba.impulsify(x): Outputs 1 for one sample when x rises above 0. Note-on trigger.
@@ -197,6 +205,12 @@ no.sparse_noise(f0): Sparse noise: impulses at rate f0.
 no.velvet_noise(amp, f0): Velvet noise: impulses at rate f0 with amplitude amp.
 no.colored_noise(N, alpha): Noise with spectral tilt; alpha = -2..2 (0 = white).
 no.dnoise(t, sx): Dynamic noise bursts; t = trigger, sx = seed multiplier (variation).
+no.simplex2(seed, x, y): 2-D simplex gradient noise in [-1, 1]; smooth C2 function of coordinates x, y (lattice units). seed = integer 0..65535.
+no.simplex1(seed, x): 1-D simplex noise; one-dimensional slice of simplex2. seed = integer 0..65535, x = coordinate in lattice units.
+no.simplex1_lf(seed, rate): Smooth seeded simplex LFO; coordinate advances at rate features/second. seed = integer 0..65535.
+no.sample_pmf(u, values, weights): Draw one of N values with probability proportional to weights; u = uniform random in [0,1) (e.g. (no.noise+1)/2), values/weights = lists.
+no.markov_step(P, u, state): One step of a Markov chain over states 0..N-1; P = N*N transition weight list, u = uniform random in [0,1), state = current state.
+no.markov_chain(P, u, trig): Markov chain over states 0..N-1; moves on trig (one-sample trigger) and starts in state 0. P = N*N transition weights, u = uniform random in [0,1).
 
 # --- si. Signal manipulation ---
 si.smoo: One-pole smoother with 44.1 kHz time constant. Removes clicks on parameter changes.
@@ -213,6 +227,10 @@ si.rev(n): Reverse the order of n parallel signals.
 si.repeat(n, FX): Apply FX to n copies of the input and mix.
 si.interpolate(i, x, y): Linear interpolation between x and y; i = 0..1.
 si.dot(N): Dot product of two N-signal vectors.
+si.cumsum(N): Cumulative sum of N signals; output k is the sum of inputs 0..k. Use si.bus(N) : si.cumsum(N) : si.bus(N).
+si.normalizeL1(N): Scale N signals by a common factor so their L1 norm (sum of absolute values) is 1; turns non-negative weights into probabilities.
+si.normalizeL2(N): Scale N signals by a common factor so their L2 norm (sqrt of sum of squares) is 1; turns gains into equal-power gains.
+si.softmax(N, temp): Softmax of N signals; exp(x/temp) normalized to sum to 1. temp > 0 (high = flatter, low = sharper).
 
 # --- ma. Maths (note: sin, cos, tan, exp, log, sqrt, pow, abs, min, max,
 # floor, ceil, round are built-in Faust keywords and are used WITHOUT the
@@ -249,6 +267,27 @@ ma.SR: Sample rate.
 ma.T: 1 / sample rate.
 ma.MIN: Smallest positive float.
 ma.MAX: Largest float.
+
+# --- fa. Fastmath (Faust-computed approximations to math functions; use when
+# a math function runs at audio rate and CPU matters) ---
+fa.fexp2(x): Fast 2^x; saturates at float limits. Good approximation of exp2.
+fa.fexp(x): Fast e^x; computes fexp2(x / ln 2).
+fa.fexp10(x): Fast 10^x.
+fa.fpow(x, y): Fast x^y (x > 0) when both vary per sample.
+fa.flog2(x): Fast base-2 logarithm.
+fa.flog(x): Fast natural logarithm.
+fa.flog10(x): Fast base-10 logarithm.
+fa.fsin(x): Fast sine, x in radians.
+fa.fcos(x): Fast cosine, x in radians.
+fa.fsin2pi(x): Fast sin(2*pi*x), x in turns (cycles); more accurate than sin(2*pi*x) for large x.
+fa.fcos2pi(x): Fast cos(2*pi*x), x in turns.
+fa.ftan(x): Fast tangent, x in radians.
+fa.ftanh(x): Fast tanh, good for cheap saturation/distortion.
+fa.fdb2linear(l): Fast dB-to-linear gain conversion; ideal in compressors at audio rate.
+fa.flinear2db(g): Fast linear-to-dB level conversion.
+fa.fexp2_faster(x): Faster, lower-accuracy 2^x (about 1e-4 relative error).
+fa.flog2_faster(x): Faster, lower-accuracy log2(x).
+fa.fsin_faster(x): Faster, lower-accuracy sine (about 7e-5 absolute error).
 
 # --- de. Delays ---
 de.delay(n, d, x): Delay x by d samples (max delay n). n and d can be audio-rate.
@@ -310,6 +349,7 @@ ef.tapeStop(C, LAGRANGE_ORDER, MAX_TIME_SAMP, crossfade, gainAlpha, stopAlpha, s
 ef.transpose_windowed(P, w, s, sig): Windowed transpose; P = window count, w = window size, s = speed factor.
 ef.ms_enc: Mid/side encoder (stereo in, mid/side out).
 ef.ms_dec: Mid/side decoder (mid/side in, stereo out).
+ef.xferDimensionExpander(size, wet): Stereo spatializer model (Dimension D / Serum style); size 0..1 scales delay taps, wet 0..1 wet level. Stereo in/out.
 ba.bypass1(bpc, e): Bypass control for one-channel effect.
 ba.bypass2(bpc, e): Bypass control for two-channel effect.
 
@@ -328,6 +368,7 @@ re.zita_rev1_ambi(rgxyz, rdel, f1, f2, t60dc, t60m, fsmax): Zita rev1 ambisonic 
 re.zita_rev_fdn(f1, f2, t60dc, t60m, fsmax): Zita FDN reverb.
 re.springreverb(dwell_aux, blend_aux, tone_aux, tension_aux, springs): Spring reverb; dwell = decay time, blend = dry/wet mix, tone = tone color, springs = number of springs.
 re.vital_rev(_prelow, _prehigh, _lowcutoff, _highcutoff, _lowgain, _highgain, _chorus_amt, _chorus_freq, _predelay, _time, _size, _mix): Vital-style reverb with EQ, chorus, predelay and size controls.
+re.valhallaSupermassive(mode, mix, delay, warp, feedback, density, width, lowcut, highcut, modrate, moddepth): ValhallaSupermassive-style delay/reverb network, stereo in/out. mode = 0..5 (Gemini/Centaurus/Sagittarius/etc.), mix 0..1, delay ms, warp 0..1, feedback 0..1, density 0..1, width -1..1, lowcut/highcut Hz, modrate Hz, moddepth 0..1.
 
 # --- co. Compressors ---
 co.compressor_mono: Compressor with GUI sliders (threshold, ratio, attack, release). No input arguments.
@@ -342,6 +383,7 @@ co.limiter_lad_mono(LD): Lookahead limiter; LD = lookahead delay in seconds.
 co.limiter_lad_stereo(LD): Lookahead limiter, stereo.
 co.expander_N_chan(strength, thresh, range, att, hold, rel, knee, prePost, link, meter, maxHold, N): N-channel expander.
 co.expanderSC_N_chan(strength, thresh, range, att, hold, rel, knee, prePost, link, meter, maxHold, N, SCfunction, SCswitch, SCsignal): N-channel expander with sidechain.
+co.xfer_ott(depth, time, ingain, outgain, upward, downward, threshL, threshM, threshH, gainL, gainM, gainH, bypUpL, bypUpM, bypUpH, bypDnL, bypDnM, bypDnH): Xfer OTT-style 3-band upward/downward compressor, stereo in/out; depth/time 0..1/0..10, gains/thresholds as described in compressors.lib.
 
 # --- pf. Flangers/phasers ---
 pf.flanger_mono(dmax, curdel, depth, fb, invert): Mono flanger; dmax = max delay, curdel = current delay, depth = modulation depth, fb = feedback, invert 0/1.
@@ -382,7 +424,13 @@ it.interpolator_null(gen, idv): Table reader without interpolation.
 it.interpolator_select(gen, idv, sel): Table reader with selectable interpolation.
 it.frdtable(N, S, init, idx): Read-only float table (N tables, S size).
 it.frwtable(N, S, init, w_idx, x, r_idx): Read/write float table with separate write/read indices.
-it.make_idv(idv): Make a variable-index reader for a table.
+it.make_idv(index): Build an idv read index (integer + fractional parts) from an index, for the interpolator_* readers.
+it.int_part(idv): Integer part of an idv read index.
+it.frac_part(idv): Fractional part of an idv read index, in [0,1).
+it.raise(trig, step, length): idv read index that restarts from 0 on rising edge of trig and advances by step per sample without bound (length unused).
+it.raise_modulo(trig, step, length): Like it.raise but wrapped modulo length; the standard looping soundfile/table index.
+it.decrease(trig, step, length): idv read index that restarts from length on rising edge of trig and decreases by step per sample without bound.
+it.decrease_modulo(trig, step, length): Like it.decrease but wrapped into (0, length]; the standard reverse-looping index.
 it.nointerp: Table reader without interpolation (GUI).
 it.linear: Linear interpolation table reader (GUI).
 it.cosine: Cosine interpolation table reader (GUI).
@@ -404,3 +452,19 @@ mo.inclinometer(lpHz, sig): Smooths tilt/incline input with a lowpass.
 hy.ja_hysteresis(Ms, a, alpha, k, c): Hysteresis saturation effect (Jiles-Atherton model); Ms = saturation.
 hy.ja_processor(Ms, a, alpha, k, c, drive, trim): Hysteresis effect with drive and output trim.
 hy.ja_processor_stereo(Ms, a, alpha, k, c, drive, trim): Stereo hysteresis effect.
+
+# --- aa. Antialiased nonlinearities / wavefolders ---
+aa.sineFold1(t, r, x): First-order ADAA sine wavefolder; passes x unchanged within [-t,t], folds beyond. t > 0 = threshold, r in (0,1] = fold-width decay (1 = periodic).
+aa.sineFold2(t, r, x): Second-order ADAA sine wavefolder; same curve as sineFold1 with less aliasing.
+aa.triangleFold1(t, r, x): First-order ADAA triangle wavefolder; passes x unchanged within [-t,t], reflects beyond. t > 0 = threshold, r in (0,1] = excess decay.
+aa.triangleFold2(t, r, x): Second-order ADAA triangle wavefolder; same curve as triangleFold1 with less aliasing.
+aa.sinarctanStable(x): First-order ADAA x/sqrt(1+x^2) saturator; branch-free, exact for close samples, half-sample delayed.
+aa.sinarctanTransparent(x): First-order ADAA x/sqrt(1+x^2) saturator with flat magnitude response in the linear regime.
+
+# --- pt. Pink Trombone (physical vocal tract) ---
+pt.pinkTrombone(freq, tenseness, voiced, wobble, tongueIndex, tongueDiameter, cIndex, cDiameter, cActive, nasal): Glottis + 44-section vocal tract model, mono. freq in Hz, tenseness 0..1, voiced = gate, wobble 0..1, tongueIndex ~12..29, tongueDiameter ~2.05..3.5, cIndex 2..44, cDiameter 0..3, cActive = constriction gate, nasal = velum gate.
+pt.pinkTrombone2(freq, tenseness, voiced, wobble, tongueIndex, tongueDiameter, c1i, c1d, c1a, c2i, c2d, c2a, nasal): Pink Trombone with two independent constrictions; same parameter ranges as pinkTrombone, c* = constriction index/diameter/active.
+
+# --- ve. Vintage effects / pedal models ---
+ve.mxrPhase90(rate): MXR Phase 90 phaser pedal circuit model, mono; rate = LFO rate in Hz (0.1..10).
+ve.fulltoneOCD(drive, tone, volume, hp): Fulltone OCD overdrive pedal model, mono; drive/tone/volume 0..1, hp 1 = high peak (brighter), 0 = low peak.

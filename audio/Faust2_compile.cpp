@@ -207,11 +207,10 @@ public:
 // Creates a silent one-part Soundfile used when nothing could be loaded.
 static Soundfile *create_empty_soundfile(void)
 {
-	Soundfile *sf = new Soundfile(1, BUFFER_SIZE * MAX_SOUNDFILE_PARTS, MAX_CHAN, 1, false);
+	Soundfile *sf = new Soundfile(1, BUFFER_SIZE * MAX_SOUNDFILE_PARTS, 1, false);
 	int offset = 0;
 	for (int i = 0; i < MAX_SOUNDFILE_PARTS; i++)
 		sf->emptyFile(i, offset);
-	sf->shareBuffers(1, MAX_CHAN);
 	return sf;
 }
 
@@ -238,7 +237,7 @@ static Soundfile *load_soundfile(const std::vector<std::string> &filenames)
 
 	try
 	{
-		Soundfile *sf = reader.createSoundfile(path_list, MAX_CHAN, false);
+		Soundfile *sf = reader.createSoundfile(path_list, false);
 		if (sf != NULL)
 			return sf;
 	}
