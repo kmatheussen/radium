@@ -871,12 +871,13 @@ struct Mixer{
         
     _rjack_client = jack_client_open(client_name,JackNoStartServer,&status,NULL);
 
-    if (_rjack_client == NULL) {
-      fprintf (stderr, "jack_client_open() failed, "
-	       "status = 0x%2.0x\n", status);
-      if (status & JackServerFailed) {
-	fprintf (stderr, "Unable to connect to JACK server\n");
-      }
+    if (_rjack_client == NULL)
+	{
+		fprintf (stderr, "jack_client_open() failed, "
+				 "status = 0x%2.0x\n", status);
+		if (status & JackServerFailed) {
+			fprintf (stderr, "Unable to connect to JACK server\n");
+		}
 
       /*
       ScopedQPointer<MyQMessageBox> msgBox(MyQMessageBox::create(true));

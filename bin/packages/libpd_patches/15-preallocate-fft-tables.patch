@@ -1,78 +1,364 @@
 --- a/pure-data/src/d_fft_fftsg.c
 +++ b/pure-data/src/d_fft_fftsg.c
-@@ -77,6 +77,20 @@
- static PERTHREAD FFTFLT *ooura_costab;
- static PERTHREAD FFTFLT *ooura_buffer;
+@@ -24,6 +24,8 @@
  
-+    /* Radium: the FFT tables and scratch buffer are preallocated per thread,
-+    so that ooura_init() never allocates memory when an FFT object (fiddle~,
-+    fft~, ...) is used for the first time from a realtime thread. Pages of
-+    the static arrays are only committed by the OS when actually touched.
-+    Requests larger than OOURA_MAXN fall back to the heap. */
+ #include "m_private_utils.h"
+ 
++#include <stdlib.h>
++
+ #ifndef FFTFLT
+ #define FFTFLT double
+ #endif
+@@ -71,68 +73,173 @@
+ 
+ int ilog2(int n);
+ 
+-static PERTHREAD int ooura_maxn;
+-static PERTHREAD int *ooura_bitrev;
+-static PERTHREAD int ooura_bitrevsize;
+-static PERTHREAD FFTFLT *ooura_costab;
+-static PERTHREAD FFTFLT *ooura_buffer;
++    /* Radium: each Pd instance owns its FFT tables and scratch buffer.
++    They are allocated with the instance (not per thread) so that no
++    allocation is needed when an FFT object (fiddle~, fft~, ...) is used
++    for the first time from a realtime thread. Requests larger than
++    OOURA_MAXN fall back to the heap. */
 +#define OOURA_MAXN 65536
 +#define OOURA_MAXLOG2 16
 +#define OOURA_BITREVSIZE (2 + (1 << (OOURA_MAXLOG2/2)))
 +
-+static PERTHREAD int ooura_bitrev_static[OOURA_BITREVSIZE];
-+static PERTHREAD FFTFLT ooura_costab_static[OOURA_MAXN/2];
-+static PERTHREAD FFTFLT ooura_buffer_static[OOURA_MAXN];
-+static PERTHREAD int ooura_tables_are_static = 0;
++typedef struct {
++    int maxn;
++    int bitrevsize;
++    int *bitrev;
++    FFTFLT *costab;
++    FFTFLT *buffer;
++    int tables_are_preallocated;
++    int bitrev_storage[OOURA_BITREVSIZE];
++    FFTFLT costab_storage[OOURA_MAXN / 2];
++    FFTFLT buffer_storage[OOURA_MAXN];
++} OouraState;
 +
- static int ooura_init( int n)
++static OouraState *ooura_new_state(void)
++{
++    OouraState *state = (OouraState *)malloc(sizeof(OouraState));
++    if (state != NULL)
++    {
++        state->maxn = 0;
++        state->bitrevsize = 0;
++        state->bitrev = NULL;
++        state->costab = NULL;
++        state->buffer = NULL;
++        state->tables_are_preallocated = 0;
++    }
++    return state;
++}
++
++static OouraState *ooura_ensure_state(void)
++{
++    OouraState *state = (OouraState *)pd_this->pd_fft;
++    if (state == NULL)
++    {
++        state = ooura_new_state();
++        if (state != NULL)
++            pd_this->pd_fft = state;
++    }
++    return state;
++}
++
++void mayer_init_instance(t_pdinstance *x)
++{
++    if (x->pd_fft == NULL)
++        x->pd_fft = ooura_new_state();
++}
+ 
+-static int ooura_init( int n)
++static int ooura_init(OouraState *state, int n)
  {
      n = (1 << ilog2(n));
-@@ -84,11 +98,29 @@
+     if (n < 4)
          return (0);
-     if (n > ooura_maxn)
+-    if (n > ooura_maxn)
++    if (n > state->maxn)
      {
+-        if (ooura_maxn)
 +        if (n <= OOURA_MAXN)
-+        {
-+            if (!ooura_tables_are_static)
-+            {
-+                ooura_bitrev = ooura_bitrev_static;
-+                ooura_costab = ooura_costab_static;
-+                ooura_buffer = ooura_buffer_static;
-+                ooura_tables_are_static = 1;
-+            }
-+            ooura_bitrevsize = sizeof(int) * (2 + (1 << (ilog2(n)/2)));
-+            ooura_maxn = n;
-+            ooura_bitrev[0] = 0;
-+            return (1);
-+        }
-         if (ooura_maxn)
          {
 -            t_freebytes(ooura_bitrev, ooura_bitrevsize);
 -            t_freebytes(ooura_costab, ooura_maxn * sizeof(FFTFLT) / 2);
 -            t_freebytes(ooura_buffer, ooura_maxn * sizeof(FFTFLT));
-+            if (!ooura_tables_are_static)
++            if (!state->tables_are_preallocated)
 +            {
-+                t_freebytes(ooura_bitrev, ooura_bitrevsize);
-+                t_freebytes(ooura_costab, ooura_maxn * sizeof(FFTFLT) / 2);
-+                t_freebytes(ooura_buffer, ooura_maxn * sizeof(FFTFLT));
++                if (state->maxn)
++                {
++                    t_freebytes(state->bitrev, state->bitrevsize);
++                    t_freebytes(state->costab,
++                        state->maxn * sizeof(FFTFLT) / 2);
++                    t_freebytes(state->buffer,
++                        state->maxn * sizeof(FFTFLT));
++                }
++                state->bitrev = state->bitrev_storage;
++                state->costab = state->costab_storage;
++                state->buffer = state->buffer_storage;
++                state->tables_are_preallocated = 1;
 +            }
-+            ooura_tables_are_static = 0;
++            state->bitrevsize = sizeof(int) *
++                (2 + (1 << (ilog2(n)/2)));
++            state->maxn = n;
++            state->bitrev[0] = 0;
++            return (1);
          }
-         ooura_bitrevsize = sizeof(int) * (2 + (1 << (ilog2(n)/2)));
-         ooura_bitrev = (int *)t_getbytes(ooura_bitrevsize);
-@@ -126,13 +158,18 @@
+-        ooura_bitrevsize = sizeof(int) * (2 + (1 << (ilog2(n)/2)));
+-        ooura_bitrev = (int *)t_getbytes(ooura_bitrevsize);
+-        ooura_bitrev[0] = 0;
+-        if (!ooura_bitrev)
++        if (state->maxn)
++        {
++            if (!state->tables_are_preallocated)
++            {
++                t_freebytes(state->bitrev, state->bitrevsize);
++                t_freebytes(state->costab,
++                    state->maxn * sizeof(FFTFLT) / 2);
++                t_freebytes(state->buffer,
++                    state->maxn * sizeof(FFTFLT));
++            }
++            state->tables_are_preallocated = 0;
++        }
++        state->bitrevsize = sizeof(int) * (2 + (1 << (ilog2(n)/2)));
++        state->bitrev = (int *)t_getbytes(state->bitrevsize);
++        state->bitrev[0] = 0;
++        if (!state->bitrev)
+         {
+             pd_error(0, "out of memory allocating FFT buffer");
+-            ooura_maxn = 0;
++            state->maxn = 0;
+             return (0);
+         }
+-        ooura_costab = (FFTFLT *)t_getbytes(n * sizeof(FFTFLT)/2);
+-        if (!ooura_costab)
++        state->costab = (FFTFLT *)t_getbytes(n * sizeof(FFTFLT)/2);
++        if (!state->costab)
+         {
+             pd_error(0, "out of memory allocating FFT buffer");
+-            t_freebytes(ooura_bitrev, ooura_bitrevsize);
+-            ooura_maxn = 0;
++            t_freebytes(state->bitrev, state->bitrevsize);
++            state->maxn = 0;
+             return (0);
+         }
+-        ooura_buffer = (FFTFLT *)t_getbytes(n * sizeof(FFTFLT));
+-        if (!ooura_buffer)
++        state->buffer = (FFTFLT *)t_getbytes(n * sizeof(FFTFLT));
++        if (!state->buffer)
+         {
+             pd_error(0, "out of memory allocating FFT buffer");
+-            t_freebytes(ooura_bitrev, ooura_bitrevsize);
+-            t_freebytes(ooura_costab, n * sizeof(FFTFLT) / 2);
+-            ooura_maxn = 0;
++            t_freebytes(state->bitrev, state->bitrevsize);
++            t_freebytes(state->costab, n * sizeof(FFTFLT) / 2);
++            state->maxn = 0;
+             return (0);
+         }
+-        ooura_maxn = n;
+-        ooura_bitrev[0] = 0;
++        state->maxn = n;
++        state->bitrev[0] = 0;
+     }
+     return (1);
+ }
+ 
+-static void ooura_term( void)
++static OouraState *ooura_prepare(int n)
++{
++    OouraState *state = ooura_ensure_state();
++    if (state == NULL)
++    {
++        pd_error(0, "out of memory allocating FFT state");
++        return NULL;
++    }
++    if (!ooura_init(state, n))
++        return NULL;
++    return state;
++}
++
++static void ooura_term(OouraState *state)
++{
++    if (state == NULL || !state->maxn)
++        return;
++    if (!state->tables_are_preallocated)
++    {
++        t_freebytes(state->bitrev, state->bitrevsize);
++        t_freebytes(state->costab, state->maxn * sizeof(FFTFLT)/2);
++        t_freebytes(state->buffer, state->maxn * sizeof(FFTFLT));
++    }
++    state->maxn = 0;
++    state->bitrevsize = 0;
++    state->bitrev = NULL;
++    state->costab = NULL;
++    state->buffer = NULL;
++    state->tables_are_preallocated = 0;
++}
++
++void mayer_free_instance(t_pdinstance *x)
  {
-     if (!ooura_maxn)
+-    if (!ooura_maxn)
++    OouraState *state = (OouraState *)x->pd_fft;
++    if (state == NULL)
          return;
 -    t_freebytes(ooura_bitrev, ooura_bitrevsize);
 -    t_freebytes(ooura_costab, ooura_maxn * sizeof(FFTFLT)/2);
 -    t_freebytes(ooura_buffer, ooura_maxn * sizeof(FFTFLT));
-+    if (!ooura_tables_are_static)
-+    {
-+        t_freebytes(ooura_bitrev, ooura_bitrevsize);
-+        t_freebytes(ooura_costab, ooura_maxn * sizeof(FFTFLT)/2);
-+        t_freebytes(ooura_buffer, ooura_maxn * sizeof(FFTFLT));
-+    }
-     ooura_maxn = 0;
-     ooura_bitrev = 0;
-     ooura_bitrevsize = 0;
-     ooura_costab = 0;
-+    ooura_buffer = 0;
-+    ooura_tables_are_static = 0;
+-    ooura_maxn = 0;
+-    ooura_bitrev = 0;
+-    ooura_bitrevsize = 0;
+-    ooura_costab = 0;
++    ooura_term(state);
++    free(state);
++    x->pd_fft = NULL;
  }
  
  /* -------- initialization and cleanup -------- */
+@@ -146,7 +253,7 @@
+ void mayer_term( void)
+ {
+     if (--mayer_refcount == 0)  /* clean up */
+-        ooura_term();
++        ooura_term((OouraState *)pd_this->pd_fft);
+ }
+ 
+ /* -------- public routines -------- */
+@@ -157,19 +264,20 @@
+ 
+ static void mayer_dofft(t_sample *fz1, t_sample *fz2, int n, int sgn)
+ {
++    OouraState *state = ooura_prepare(2*n);
+     FFTFLT *buf, *fp3;
+     int i;
+     t_sample *fp1, *fp2;
+-    if (!ooura_init(2*n))
++    if (state == NULL)
+         return;
+-    buf = ooura_buffer;
++    buf = state->buffer;
+     for (i = 0, fp1 = fz1, fp2 = fz2, fp3 = buf; i < n; i++)
+     {
+         fp3[0] = *fp1++;
+         fp3[1] = *fp2++;
+         fp3 += 2;
+     }
+-    cdft(2*n, sgn, buf, ooura_bitrev, ooura_costab);
++    cdft(2*n, sgn, buf, state->bitrev, state->costab);
+     for (i = 0, fp1 = fz1, fp2 = fz2, fp3 = buf; i < n; i++)
+     {
+         *fp1++ = fp3[0];
+@@ -190,15 +298,16 @@
+ 
+ void mayer_realfft(int n, t_sample *fz)
+ {
++    OouraState *state = ooura_prepare(n);
+     FFTFLT *buf, *fp3;
+     int i, nover2 = n/2;
+     t_sample *fp1, *fp2;
+-    if (!ooura_init(n))
++    if (state == NULL)
+         return;
+-    buf = ooura_buffer;
++    buf = state->buffer;
+     for (i = 0, fp1 = fz, fp3 = buf; i < n; i++, fp1++, fp3++)
+         buf[i] = fz[i];
+-    rdft(n, 1, buf, ooura_bitrev, ooura_costab);
++    rdft(n, 1, buf, state->bitrev, state->costab);
+     fz[0] = buf[0];
+     fz[nover2] = buf[1];
+     for (i = 1, fp1 = fz+1, fp2 = fz+(n-1), fp3 = buf+2; i < nover2;
+@@ -208,18 +317,19 @@
+ 
+ void mayer_realifft(int n, t_sample *fz)
+ {
++    OouraState *state = ooura_prepare(n);
+     FFTFLT *buf, *fp3;
+     int i, nover2 = n/2;
+     t_sample *fp1, *fp2;
+-    if (!ooura_init(n))
++    if (state == NULL)
+         return;
+-    buf = ooura_buffer;
++    buf = state->buffer;
+     buf[0] = fz[0];
+     buf[1] = fz[nover2];
+     for (i = 1, fp1 = fz+1, fp2 = fz+(n-1), fp3 = buf+2; i < nover2;
+         i++, fp1++, fp2--, fp3 += 2)
+             fp3[0] = *fp1, fp3[1] = *fp2;
+-    rdft(n, -1, buf, ooura_bitrev, ooura_costab);
++    rdft(n, -1, buf, state->bitrev, state->costab);
+     for (i = 0, fp1 = fz, fp3 = buf; i < n; i++, fp1++, fp3++)
+         fz[i] = 2*buf[i];
+ }
+@@ -228,14 +338,15 @@
+     here and there. */
+ void pd_fft(t_float *buf, int npoints, int inverse)
+ {
++    OouraState *state = ooura_prepare(2*npoints);
+     FFTFLT *buf2 = (FFTFLT *)alloca(2 * npoints * sizeof(FFTFLT)), *bp2;
+     t_float *fp;
+     int i;
+-    if (!ooura_init(2*npoints))
++    if (state == NULL)
+         return;
+     for (i = 0, bp2 = buf2, fp = buf; i < 2 * npoints; i++, bp2++, fp++)
+         *bp2 = *fp;
+-    cdft(2*npoints, (inverse ? 1 : -1), buf2, ooura_bitrev, ooura_costab);
++    cdft(2*npoints, (inverse ? 1 : -1), buf2, state->bitrev, state->costab);
+     for (i = 0, bp2 = buf2, fp = buf; i < 2 * npoints; i++, bp2++, fp++)
+         *fp = *bp2;
+ }
+--- a/pure-data/src/m_pd.h
++++ b/pure-data/src/m_pd.h
+@@ -1028,6 +1028,7 @@
+     t_instancecanvas *pd_gui;   /* semi-private stuff in g_canvas.h */
+     t_instancestuff *pd_stuff;  /* semi-private stuff in s_stuff.h */
+     t_pd *pd_newest;            /* most recently created object */
++    void *pd_fft;               /* Radium: per-instance Ooura FFT state */
+ #ifdef PDINSTANCE
+     t_symbol  pd_s_pointer;
+     t_symbol  pd_s_float;
+--- a/pure-data/src/m_class.c
++++ b/pure-data/src/m_class.c
+@@ -73,6 +73,7 @@
+     int i;
+     x->pd_systime = 0;
+     x->pd_clock_setlist = 0;
++    x->pd_fft = 0;
+     x->pd_canvaslist = 0;
+     x->pd_templatelist = 0;
+     x->pd_symhash = getbytes(SYMTABHASHSIZE * sizeof(*x->pd_symhash));
+@@ -170,6 +171,7 @@
+     pd_this = x;
+     s_inter_newpdinstance();
+     pdinstance_init(x);
++    mayer_init_instance(x);
+     sys_lock();
+     pd_globallock();
+     pd_instances = (t_pdinstance **)resizebytes(pd_instances,
+@@ -256,6 +258,7 @@
+     g_canvas_freepdinstance();
+     d_ugen_freepdinstance();
+     s_stuff_freepdinstance();
++    mayer_free_instance(x);
+     for (i = instanceno; i < pd_ninstances-1; i++)
+         pd_instances[i] = pd_instances[i+1];
+     pd_instances = (t_pdinstance **)resizebytes(pd_instances,
+--- a/pure-data/src/m_imp.h
++++ b/pure-data/src/m_imp.h
+@@ -100,6 +100,10 @@
+ void pd_globallock(void);
+ void pd_globalunlock(void);
+ 
++/* Radium: allocate/free the per-instance Ooura FFT scratch buffers. */
++EXTERN void mayer_init_instance(t_pdinstance *x);
++EXTERN void mayer_free_instance(t_pdinstance *x);
++
+ /* misc */
+ #ifndef SYMTABHASHSIZE  /* set this to, say, 1024 for small memory footprint */
+ #define SYMTABHASHSIZE 16384
