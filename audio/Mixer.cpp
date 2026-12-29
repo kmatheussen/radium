@@ -890,10 +890,9 @@ struct Mixer{
       
       msgBox->setStandardButtons(QMessageBox::Ok);
       safeExec(msgBox, false);
-      */
-      
-      return false;
+      */	
 
+		return false;
     }
 
     // Ensure we are not freewheeling. This happens when restarting after radium has died while saving soundfile.

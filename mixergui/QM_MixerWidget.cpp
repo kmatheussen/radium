@@ -180,16 +180,19 @@ class MyScene : public QGraphicsScene ,public radium::MouseCycleFix {
   QWidget *_parent;
 
   AudioConnection *_current_connection;
-  Chip *_current_from_chip;
-  Chip *_current_to_chip;
+  QPointer<Chip> _current_from_chip;
+  QPointer<Chip> _current_to_chip;
 
   QPointer<Chip> _current_temp_connection_chip; // Make it a qpointer just in case (theoretically it shouldn't be necessary but it's just to be safe (I especially don't trust Qt to always call the mouse release event)).
 
   EventConnection *_current_econnection;
-  Chip *_ecurrent_from_chip;
-  Chip *_ecurrent_to_chip;
+  QPointer<Chip> _ecurrent_from_chip;
+  QPointer<Chip> _ecurrent_to_chip;
 
   std::vector<Chip*>_moving_chips;
+  std::vector<QPointer<Chip>> _connection_group_chips;
+  std::vector<SuperConnection*> _temp_connection_group;
+  bool _connection_drag_cancelled = false;
 
   QPointF _start_mouse_pos;
   bool _mouse_has_moved;
@@ -955,6 +958,238 @@ static void delete_several_chips(const vector_t &patches){
   }UNDO_CLOSE();
 }
 
+static QVector<Chip*> get_selected_chips(void);
+static void snapshot_connection_group(MyScene *scene);
+
+static SuperConnection *create_temp_connection(MyScene *scene, Chip *from, Chip *to, bool is_event){
+  SuperConnection *connection;
+  if (is_event)
+    connection = new EventConnection(scene, from, to);
+  else
+    connection = new AudioConnection(scene, from, to, ConnectionType::IS_SEND, true);
+
+  scene->addItem(connection);
+  connection->set_on_top();
+
+  return connection;
+}
+
+static void clear_temp_connection_group(MyScene *scene){
+  for(SuperConnection *connection : scene->_temp_connection_group){
+    scene->removeItem(connection);
+    delete connection;
+  }
+  scene->_temp_connection_group.clear();
+}
+
+static bool chip_is_involved_in_connection_drag(const MyScene *scene, const Chip *chip){
+  if (scene->_current_from_chip.data()==chip ||
+      scene->_current_to_chip.data()==chip ||
+      scene->_ecurrent_from_chip.data()==chip ||
+      scene->_ecurrent_to_chip.data()==chip ||
+      scene->_current_temp_connection_chip.data()==chip)
+    return true;
+
+  for(const QPointer<Chip> &group_chip : scene->_connection_group_chips)
+    if (group_chip.data()==chip)
+      return true;
+
+  if (scene->_current_connection != NULL){
+    if (scene->_current_connection->_from==chip ||
+        scene->_current_connection->_to==chip ||
+        scene->_current_connection->_peak_source_chip.data()==chip)
+      return true;
+  }
+
+  if (scene->_current_econnection != NULL){
+    if (scene->_current_econnection->_from==chip ||
+        scene->_current_econnection->_to==chip ||
+        scene->_current_econnection->_peak_source_chip.data()==chip)
+      return true;
+  }
+
+  for(const SuperConnection *connection : scene->_temp_connection_group){
+    if (connection->_from==chip ||
+        connection->_to==chip ||
+        connection->_peak_source_chip.data()==chip)
+      return true;
+  }
+
+  return false;
+}
+
+static void finish_connection_drag(MyScene *scene, const Chip *chip_being_deleted, bool mark_cancelled){
+  bool had_active_connection_drag = scene->_current_connection != NULL || scene->_current_econnection != NULL;
+
+  clear_temp_connection_group(scene);
+
+  if (scene->_current_connection != NULL){
+    scene->removeItem(scene->_current_connection);
+    delete scene->_current_connection;
+    scene->_current_connection = NULL;
+  }
+
+  if (scene->_current_econnection != NULL){
+    scene->removeItem(scene->_current_econnection);
+    delete scene->_current_econnection;
+    scene->_current_econnection = NULL;
+  }
+
+  if (scene->_current_temp_connection_chip.data() != NULL){
+    if (scene->_current_temp_connection_chip.data() != chip_being_deleted)
+      scene->_current_temp_connection_chip->set_hover_item(Chip::HoverItem::NOTHING);
+    scene->_current_temp_connection_chip = NULL;
+  }
+
+  scene->_current_from_chip = NULL;
+  scene->_current_to_chip = NULL;
+  scene->_ecurrent_from_chip = NULL;
+  scene->_ecurrent_to_chip = NULL;
+  scene->_connection_group_chips.clear();
+
+  if (mark_cancelled && had_active_connection_drag)
+    scene->_connection_drag_cancelled = true;
+}
+
+void MW_chip_about_to_be_deleted(Chip *chip){
+  if (g_mixer==NULL || chip==NULL)
+    return;
+
+  MyScene *scene = &g_mixer->scene;
+
+  if (!chip_is_involved_in_connection_drag(scene, chip))
+    return;
+
+  finish_connection_drag(scene, chip, true);
+}
+
+static void create_temp_connection_group_previews(MyScene *scene, bool is_event){
+  clear_temp_connection_group(scene);
+
+  bool selected_are_sources = is_event ? (scene->_ecurrent_from_chip.data() != NULL) : (scene->_current_from_chip.data() != NULL);
+  Chip *anchor = selected_are_sources
+    ? (is_event ? scene->_ecurrent_from_chip.data() : scene->_current_from_chip.data())
+    : (is_event ? scene->_ecurrent_to_chip.data() : scene->_current_to_chip.data());
+
+  if (anchor == NULL || scene->_connection_group_chips.size() <= 1)
+    return;
+
+  for(const QPointer<Chip> &group_chip : scene->_connection_group_chips){
+    Chip *chip = group_chip.data();
+    if (chip == NULL || chip == anchor)
+      continue;
+
+    if (!is_event) {
+      if (selected_are_sources) {
+        if (chip->_num_outputs == 0)
+          continue;
+      } else {
+        if (chip->_num_inputs == 0)
+          continue;
+      }
+    }
+
+    SuperConnection *connection = create_temp_connection(
+      scene,
+      selected_are_sources ? chip : NULL,
+      selected_are_sources ? NULL : chip,
+      is_event
+    );
+    scene->_temp_connection_group.push_back(connection);
+  }
+}
+
+static bool temp_connection_pair_is_valid(Chip *from, Chip *to, bool is_event){
+  if (from == NULL || to == NULL || from == to)
+    return false;
+
+  if (is_event) {
+    if (CHIPS_are_econnected(from, to))
+      return false;
+  } else {
+    if (from->_num_outputs == 0 || to->_num_inputs == 0)
+      return false;
+    if (CHIPS_are_connected(from, to))
+      return false;
+  }
+
+  return CONNECTION_can_connect(from, to);
+}
+
+static void update_temp_connection_group(MyScene *scene, bool is_event, bool selected_are_sources, Chip *hovered_chip, float mouse_x, float mouse_y){
+  for(SuperConnection *connection : scene->_temp_connection_group){
+    Chip *chip = selected_are_sources ? connection->_from : connection->_to;
+    if (chip == NULL) {
+      connection->setVisibility(false);
+      continue;
+    }
+
+    if (selected_are_sources)
+      connection->_peak_source_chip = NULL;
+    else
+      connection->_peak_source_chip = hovered_chip;
+
+    Chip *from = NULL;
+    Chip *to = NULL;
+    if (hovered_chip != NULL) {
+      if (selected_are_sources) {
+        from = chip;
+        to = hovered_chip;
+      } else {
+        from = hovered_chip;
+        to = chip;
+      }
+
+      if (!temp_connection_pair_is_valid(from, to, is_event)) {
+        connection->setVisibility(false);
+        continue;
+      }
+    }
+
+    int x1, y1, x2, y2;
+
+    if (is_event) {
+      if (hovered_chip != NULL) {
+        x1 = CHIP_get_eport_x(from);
+        y1 = CHIP_get_output_eport_y(from);
+        x2 = CHIP_get_eport_x(to);
+        y2 = CHIP_get_input_eport_y(to);
+      } else if (selected_are_sources) {
+        x1 = CHIP_get_eport_x(chip);
+        y1 = CHIP_get_output_eport_y(chip);
+        x2 = mouse_x;
+        y2 = mouse_y;
+      } else {
+        x1 = mouse_x;
+        y1 = mouse_y;
+        x2 = CHIP_get_eport_x(chip);
+        y2 = CHIP_get_input_eport_y(chip);
+      }
+    } else {
+      if (hovered_chip != NULL) {
+        x1 = CHIP_get_output_port_x(from);
+        y1 = CHIP_get_port_y(from);
+        x2 = CHIP_get_input_port_x(to);
+        y2 = CHIP_get_port_y(to);
+      } else if (selected_are_sources) {
+        x1 = CHIP_get_output_port_x(chip);
+        y1 = CHIP_get_port_y(chip);
+        x2 = mouse_x;
+        y2 = mouse_y;
+      } else {
+        x1 = mouse_x;
+        y1 = mouse_y;
+        x2 = CHIP_get_input_port_x(chip);
+        y2 = CHIP_get_port_y(chip);
+      }
+    }
+
+    connection->setVisibility(true);
+    connection->setLine(x1, y1, x2, y2);
+    connection->update_shape(true, true);
+  }
+}
+
 static bool mousepress_start_connection(MyScene *scene, radium::MouseCycleEvent &event, QGraphicsItem *item, float mouse_x, float mouse_y){
 
   Chip *chip = get_chip_with_port_at(scene,mouse_x,mouse_y);
@@ -967,7 +1202,8 @@ static bool mousepress_start_connection(MyScene *scene, radium::MouseCycleEvent 
     volatile struct Patch *patch = plugin->patch;
     R_ASSERT_RETURN_IF_FALSE2(patch!=NULL,false);
     instrument->PP_Update( instrument, ( struct Patch*)patch, false, false );
-    MW_set_selected_chip(chip);
+    if (!chip->isSelected())
+      MW_set_selected_chip(chip);
 
     // connection
     {
@@ -977,7 +1213,7 @@ static bool mousepress_start_connection(MyScene *scene, radium::MouseCycleEvent 
           return false;
         
         scene->_current_from_chip = chip;
-        R_ASSERT(scene->_current_to_chip==NULL);
+        R_ASSERT(scene->_current_to_chip.data()==NULL);
                  
       } else if(CHIP_is_at_input_port(chip,mouse_x,mouse_y)) {
         
@@ -985,18 +1221,22 @@ static bool mousepress_start_connection(MyScene *scene, radium::MouseCycleEvent 
           return false;
         
         scene->_current_to_chip = chip;
-        R_ASSERT(scene->_current_from_chip==NULL);
+        R_ASSERT(scene->_current_from_chip.data()==NULL);
       }
 
-      if(scene->_current_from_chip!=NULL || scene->_current_to_chip!=NULL){
+      if(scene->_current_from_chip.data()!=NULL || scene->_current_to_chip.data()!=NULL){
         //printf("x: %d, y: %d. Item: %p. input/output: %d/%d\n",(int)mouse_x,(int)mouse_y,item,_current_input_port,_current_output_port);
 
-        if (scene->_current_from_chip!=NULL && scene->_current_to_chip!=NULL){
+        if (scene->_current_from_chip.data()!=NULL && scene->_current_to_chip.data()!=NULL){
           R_ASSERT(false);
           return false;
         }
         
-        scene->_current_connection = new AudioConnection(scene, scene->_current_from_chip, scene->_current_to_chip, ConnectionType::IS_SEND, true/*, true*/);
+        snapshot_connection_group(scene);
+        create_temp_connection_group_previews(scene, false);
+        update_temp_connection_group(scene, false, scene->_current_from_chip.data() != NULL, NULL, mouse_x, mouse_y);
+
+        scene->_current_connection = new AudioConnection(scene, scene->_current_from_chip.data(), scene->_current_to_chip.data(), ConnectionType::IS_SEND, true/*, true*/);
         scene->_current_connection->set_on_top();
         scene->addItem(scene->_current_connection);
         
@@ -1017,14 +1257,18 @@ static bool mousepress_start_connection(MyScene *scene, radium::MouseCycleEvent 
       else if(CHIP_is_at_input_eport(chip,mouse_x,mouse_y))
         scene->_ecurrent_to_chip = chip;
 
-      if(scene->_ecurrent_from_chip!=NULL || scene->_ecurrent_to_chip!=NULL){
+      if(scene->_ecurrent_from_chip.data()!=NULL || scene->_ecurrent_to_chip.data()!=NULL){
 
-        if (scene->_current_from_chip!=NULL && scene->_current_to_chip!=NULL){
+        if (scene->_current_from_chip.data()!=NULL && scene->_current_to_chip.data()!=NULL){
           R_ASSERT(false);
           return false;
         }
 
-        scene->_current_econnection = new EventConnection(scene, scene->_ecurrent_from_chip, scene->_ecurrent_to_chip);
+        snapshot_connection_group(scene);
+        create_temp_connection_group_previews(scene, true);
+        update_temp_connection_group(scene, true, scene->_ecurrent_from_chip.data() != NULL, NULL, mouse_x, mouse_y);
+
+        scene->_current_econnection = new EventConnection(scene, scene->_ecurrent_from_chip.data(), scene->_ecurrent_to_chip.data());
         scene->addItem(scene->_current_econnection);
         scene->_current_econnection->set_on_top();
         
@@ -1117,6 +1361,42 @@ static QVector<Chip*> get_selected_chips(void){
   }
 
   return ret;
+}
+
+static void snapshot_connection_group(MyScene *scene){
+  scene->_connection_group_chips.clear();
+
+  for(Chip *chip : get_selected_chips()){
+    if (chip == NULL) {
+      R_ASSERT_NON_RELEASE(false);
+      continue;
+    }
+
+    scene->_connection_group_chips.push_back(chip);
+  }
+}
+
+static std::vector<ChipConnection> create_connection_group_pairs(const MyScene *scene, Chip *from, Chip *to, bool selected_chips_are_sources){
+  std::vector<ChipConnection> connections;
+
+  if (scene->_connection_group_chips.empty()) {
+    connections.push_back(ChipConnection{from, to});
+  } else {
+    for(const QPointer<Chip> &group_chip : scene->_connection_group_chips){
+      Chip *chip = group_chip.data();
+      if (chip == NULL) {
+        R_ASSERT_NON_RELEASE(false);
+        continue;
+      }
+
+      if (selected_chips_are_sources)
+        connections.push_back(ChipConnection{chip, to});
+      else
+        connections.push_back(ChipConnection{from, chip});
+    }
+  }
+
+  return connections;
 }
 
 vector_t MW_get_selected_chips(void){
@@ -1917,6 +2197,7 @@ bool MyScene::fix_mousePressEvent(radium::MouseCycleEvent &event){
     return true;
 
   g_is_pressed = true;
+  _connection_drag_cancelled = false;
 
   //printf("mousepress: %p\n",_current_connection);
   
@@ -2040,61 +2321,37 @@ bool MyScene::fix_mousePressEvent(radium::MouseCycleEvent &event){
   return true;
 }
 
-static Chip *handle_temp_connection_chip(MyScene *myscene, bool is_output, SuperConnection *current_connection, int x1, int y1, int x2, int y2){
-  
-  Chip *chip = MW_get_chip_at(x2, y2, NULL);
+static Chip *get_temp_connection_hover_chip(SuperConnection *current_connection, float mouse_x, float mouse_y){
+  Chip *chip = MW_get_chip_at(mouse_x, mouse_y, NULL);
 
   if (chip != NULL) {
-    
-    if (current_connection->_from != NULL && chip==current_connection->_from)
-      chip=NULL;
-    
-    if (current_connection->_to != NULL && chip==current_connection->_to)
-      chip=NULL;
-  }
-  
-  if (chip != myscene->_current_temp_connection_chip.data()) {
-    
-    if (chip != NULL) {
+    if (current_connection->_from != NULL && chip == current_connection->_from)
+      chip = NULL;
 
+    if (current_connection->_to != NULL && chip == current_connection->_to)
+      chip = NULL;
+  }
+
+  return chip;
+}
+
+static void update_temp_connection_hover_chip(MyScene *myscene, bool is_output, SuperConnection *current_connection, Chip *chip){
+  if (chip != myscene->_current_temp_connection_chip.data()) {
+    if (chip != NULL) {
       if (current_connection->_is_event_connection) {
-        
         chip->set_hover_item(Chip::HoverItem::EVENT_PORT);
-        
+      } else if(is_output) {
+        chip->set_hover_item(Chip::HoverItem::AUDIO_INPUT_PORT);
       } else {
-        
-        if(is_output){
-          chip->set_hover_item(Chip::HoverItem::AUDIO_INPUT_PORT);
-        }else{
-          chip->set_hover_item(Chip::HoverItem::AUDIO_OUTPUT_PORT);
-        }
-        
+        chip->set_hover_item(Chip::HoverItem::AUDIO_OUTPUT_PORT);
       }
     }
-    
+
     if (myscene->_current_temp_connection_chip.data() != NULL)
       myscene->_current_temp_connection_chip->set_hover_item(Chip::HoverItem::NOTHING);
-    
+
     myscene->_current_temp_connection_chip = chip;
-
   }
-  
-  if (chip != NULL) {
-      
-    if (is_output) {
-      x2 = current_connection->_is_event_connection ? CHIP_get_eport_x(chip) : CHIP_get_input_port_x(chip);
-      y2 = current_connection->_is_event_connection ? CHIP_get_input_eport_y(chip) : CHIP_get_port_y(chip);
-    } else {
-      x2 = current_connection->_is_event_connection ? CHIP_get_eport_x(chip) : CHIP_get_output_port_x(chip);
-      y2 = current_connection->_is_event_connection ? CHIP_get_output_eport_y(chip) : CHIP_get_port_y(chip);
-    }
-
-  }
-    
-  current_connection->setLine(x1,y1,x2,y2);
-  current_connection->update_shape(true, true);
-    
-  return chip;
 }
 
 void MyScene::fix_mouseMoveEvent (radium::MouseCycleEvent &event){
@@ -2105,6 +2362,11 @@ void MyScene::fix_mouseMoveEvent (radium::MouseCycleEvent &event){
   //printf("  2. MouseMove. Ctrl-clicking: %d\n", g_is_ctrl_clicking_this_cycle);
   
   if (g_is_ctrl_clicking_this_cycle){
+    event.accept();
+    return;
+  }
+
+  if (_connection_drag_cancelled){
     event.accept();
     return;
   }
@@ -2121,41 +2383,103 @@ void MyScene::fix_mouseMoveEvent (radium::MouseCycleEvent &event){
   
   if(_current_connection != NULL){
 
-    int x1,y1, x2, y2;
+    Chip *from_chip = _current_from_chip.data();
+    Chip *to_chip = _current_to_chip.data();
+    bool is_output = from_chip != NULL;
+    Chip *anchor_chip = is_output ? from_chip : to_chip;
 
-    if(_current_from_chip != NULL){
-      x1 = CHIP_get_output_port_x(_current_from_chip);
-      y1 = CHIP_get_port_y(_current_from_chip);
-      x2 = pos.x();
-      y2 = pos.y();
-    }else{
-      x1 = pos.x();
-      y1 = pos.y();
-      x2 = CHIP_get_input_port_x(_current_to_chip);
-      y2 = CHIP_get_port_y(_current_to_chip);
+    if (anchor_chip == NULL){
+      R_ASSERT_NON_RELEASE(false);
+      event.accept();
+      return;
     }
 
-    handle_temp_connection_chip(this, _current_from_chip != NULL, _current_connection, x1, y1, x2, y2);
+    Chip *hovered_chip = get_temp_connection_hover_chip(_current_connection, pos.x(), pos.y());
+    update_temp_connection_hover_chip(this, is_output, _current_connection, hovered_chip);
+    if (is_output)
+      _current_connection->_peak_source_chip = NULL;
+    else
+      _current_connection->_peak_source_chip = hovered_chip;
+
+    int x1,y1, x2, y2;
+
+    if(is_output){
+      x1 = CHIP_get_output_port_x(anchor_chip);
+      y1 = CHIP_get_port_y(anchor_chip);
+      if (hovered_chip != NULL) {
+        x2 = CHIP_get_input_port_x(hovered_chip);
+        y2 = CHIP_get_port_y(hovered_chip);
+      } else {
+        x2 = pos.x();
+        y2 = pos.y();
+      }
+    }else{
+      x2 = CHIP_get_input_port_x(anchor_chip);
+      y2 = CHIP_get_port_y(anchor_chip);
+      if (hovered_chip != NULL) {
+        x1 = CHIP_get_output_port_x(hovered_chip);
+        y1 = CHIP_get_port_y(hovered_chip);
+      } else {
+        x1 = pos.x();
+        y1 = pos.y();
+      }
+    }
+
+    _current_connection->setLine(x1,y1,x2,y2);
+    _current_connection->update_shape(true, true);
+
+    update_temp_connection_group(this, false, is_output, hovered_chip, pos.x(), pos.y());
   
     event.accept();
 
   }else if(_current_econnection != NULL){
 
-    int x1,y1, x2, y2;
-    
-    if(_ecurrent_from_chip != NULL){
-      x1 = CHIP_get_eport_x(_ecurrent_from_chip);
-      y1 = CHIP_get_output_eport_y(_ecurrent_from_chip);
-      x2 = pos.x();
-      y2 = pos.y();
-    }else{
-      x1 = pos.x();
-      y1 = pos.y();
-      x2 = CHIP_get_eport_x(_ecurrent_to_chip);
-      y2 = CHIP_get_input_eport_y(_ecurrent_to_chip);
+    Chip *from_chip = _ecurrent_from_chip.data();
+    Chip *to_chip = _ecurrent_to_chip.data();
+    bool is_output = from_chip != NULL;
+    Chip *anchor_chip = is_output ? from_chip : to_chip;
+
+    if (anchor_chip == NULL){
+      R_ASSERT_NON_RELEASE(false);
+      event.accept();
+      return;
     }
 
-    handle_temp_connection_chip(this, _ecurrent_from_chip != NULL, _current_econnection, x1, y1, x2, y2);
+    Chip *hovered_chip = get_temp_connection_hover_chip(_current_econnection, pos.x(), pos.y());
+    update_temp_connection_hover_chip(this, is_output, _current_econnection, hovered_chip);
+    if (is_output)
+      _current_econnection->_peak_source_chip = NULL;
+    else
+      _current_econnection->_peak_source_chip = hovered_chip;
+
+    int x1,y1, x2, y2;
+    
+    if(is_output){
+      x1 = CHIP_get_eport_x(anchor_chip);
+      y1 = CHIP_get_output_eport_y(anchor_chip);
+      if (hovered_chip != NULL) {
+        x2 = CHIP_get_eport_x(hovered_chip);
+        y2 = CHIP_get_input_eport_y(hovered_chip);
+      } else {
+        x2 = pos.x();
+        y2 = pos.y();
+      }
+    }else{
+      x2 = CHIP_get_eport_x(anchor_chip);
+      y2 = CHIP_get_input_eport_y(anchor_chip);
+      if (hovered_chip != NULL) {
+        x1 = CHIP_get_eport_x(hovered_chip);
+        y1 = CHIP_get_output_eport_y(hovered_chip);
+      } else {
+        x1 = pos.x();
+        y1 = pos.y();
+      }
+    }
+
+    _current_econnection->setLine(x1,y1,x2,y2);
+    _current_econnection->update_shape(true, true);
+
+    update_temp_connection_group(this, true, is_output, hovered_chip, pos.x(), pos.y());
 
     event.accept();
 
@@ -2222,6 +2546,12 @@ bool MyScene::fix_mouseReleaseEvent(radium::MouseCycleEvent &event){
     event.accept();
     return true;
   }
+
+  if (_connection_drag_cancelled){
+    _connection_drag_cancelled = false;
+    event.accept();
+    return true;
+  }
   
 
   Chip *chip = MW_get_chip_at(mouse_x, mouse_y, NULL);
@@ -2233,87 +2563,98 @@ bool MyScene::fix_mouseReleaseEvent(radium::MouseCycleEvent &event){
     R_ASSERT(_current_econnection==NULL);
     R_ASSERT(_moving_chips.size()==0);
 
+    clear_temp_connection_group(this);
+
     if (!_mouse_has_moved){
-      if (_current_from_chip!=NULL){
-        struct Patch *patch = CHIP_get_patch(_current_from_chip);
+      Chip *current_from_chip = _current_from_chip.data();
+      Chip *current_to_chip = _current_to_chip.data();
+
+      if (current_from_chip!=NULL){
+        struct Patch *patch = CHIP_get_patch(current_from_chip);
         GFX_PP_Update_even_if_locked(patch, false);
-      } else if (_current_to_chip!=NULL){
-        struct Patch *patch = CHIP_get_patch(_current_to_chip);
+      } else if (current_to_chip!=NULL){
+        struct Patch *patch = CHIP_get_patch(current_to_chip);
         GFX_PP_Update_even_if_locked(patch, false);
       }
     }
-    
-    if(chip!=NULL){ // TODO: Must check if the connection is already made.
 
-      if(_current_from_chip != NULL && chip != _current_from_chip){
+    if (_current_connection != NULL){ // It could have been cancelled if a chip was deleted during GFX_PP_Update.
 
+      Chip *current_from_chip = _current_from_chip.data();
+      Chip *current_to_chip = _current_to_chip.data();
+      std::vector<ChipConnection> connections;
+
+      if(chip!=NULL){ // TODO: Must check if the connection is already made.
+
+        if(current_from_chip != NULL && chip != current_from_chip){
+
+          connections = create_connection_group_pairs(this, current_from_chip, chip, true);
+
+        }else if(current_to_chip != NULL && chip != current_to_chip){
+
+          connections = create_connection_group_pairs(this, chip, current_to_chip, false);
+        }
+      }
+
+      finish_connection_drag(this, NULL, false);
+
+      if (!connections.empty()){
         ADD_UNDO(MixerConnections_CurrPos());
-        if (!CHIP_connect_chips(this, _current_from_chip, chip, ConnectionType::IS_SEND))
-          UNDO_CANCEL_LAST_UNDO();
-
-      }else if(_current_to_chip != NULL && chip != _current_to_chip){
-
-        ADD_UNDO(MixerConnections_CurrPos());
-        if (!CHIP_connect_chips(this, chip, _current_to_chip, ConnectionType::IS_SEND))
+        if (!CHIP_connect_chips(this, connections, ConnectionType::IS_SEND))
           UNDO_CANCEL_LAST_UNDO();
       }
     }
 
-    removeItem(_current_connection);
-    delete _current_connection;     
-    _current_connection = NULL;
-    _current_from_chip = NULL;
-    _current_to_chip = NULL;
-
-    if (_current_temp_connection_chip.data() != NULL) {
-      _current_temp_connection_chip->set_hover_item(Chip::HoverItem::NOTHING);
-      _current_temp_connection_chip = NULL;
-    }
-          
+    _connection_drag_cancelled = false;
     must_accept = true;
     
   } else if (_current_econnection!=NULL){
 
     R_ASSERT(_moving_chips.size()==0);
 
+    clear_temp_connection_group(this);
+
     if (!_mouse_has_moved){
-      if (_ecurrent_from_chip!=NULL){
-        struct Patch *patch = CHIP_get_patch(_ecurrent_from_chip);
+      Chip *ecurrent_from_chip = _ecurrent_from_chip.data();
+      Chip *ecurrent_to_chip = _ecurrent_to_chip.data();
+
+      if (ecurrent_from_chip!=NULL){
+        struct Patch *patch = CHIP_get_patch(ecurrent_from_chip);
         GFX_PP_Update_even_if_locked(patch, false);
-      } else if (_ecurrent_to_chip!=NULL){
-        struct Patch *patch = CHIP_get_patch(_ecurrent_to_chip);
+      } else if (ecurrent_to_chip!=NULL){
+        struct Patch *patch = CHIP_get_patch(ecurrent_to_chip);
         GFX_PP_Update_even_if_locked(patch, false);
       }
     }
 
-    if(can_internal_data_be_accessed_questionmark_safer()==true && chip!=NULL){ // TODO: Must check if the connection is already made.
+    if (_current_econnection != NULL){ // It could have been cancelled if a chip was deleted during GFX_PP_Update.
 
-      if(_ecurrent_from_chip != NULL && chip != _ecurrent_from_chip){
+      Chip *ecurrent_from_chip = _ecurrent_from_chip.data();
+      Chip *ecurrent_to_chip = _ecurrent_to_chip.data();
+      std::vector<ChipConnection> connections;
 
+      if(can_internal_data_be_accessed_questionmark_safer()==true && chip!=NULL){ // TODO: Must check if the connection is already made.
+
+        if(ecurrent_from_chip != NULL && chip != ecurrent_from_chip){
+
+          connections = create_connection_group_pairs(this, ecurrent_from_chip, chip, true);
+
+        }else if(ecurrent_to_chip != NULL && chip != ecurrent_to_chip){
+
+          connections = create_connection_group_pairs(this, chip, ecurrent_to_chip, false);
+        }
+      }
+
+      finish_connection_drag(this, NULL, false);
+
+      if (!connections.empty()){
         ADD_UNDO(MixerConnections_CurrPos());
-        if (!CHIP_econnect_chips(this, _ecurrent_from_chip, chip))
+        if (!CHIP_econnect_chips(this, connections))
           UNDO_CANCEL_LAST_UNDO();
-
-      }else if(_ecurrent_to_chip != NULL && chip != _ecurrent_to_chip){
-
-        ADD_UNDO(MixerConnections_CurrPos());
-        if (!CHIP_econnect_chips(this, chip, _ecurrent_to_chip))
-          UNDO_CANCEL_LAST_UNDO();
-
       }
     }
 
-    removeItem(_current_econnection);
-    delete _current_econnection;     
-    _current_econnection = NULL;
-    _ecurrent_from_chip = NULL;
-    _ecurrent_to_chip = NULL;
-
-    if (_current_temp_connection_chip.data() != NULL) {
-      _current_temp_connection_chip->set_hover_item(Chip::HoverItem::NOTHING);
-      _current_temp_connection_chip = NULL;
-    }
-    
+    _connection_drag_cancelled = false;
     must_accept = true;
     
   } else if (_moving_chips.size()>0 && stop_moving_chips(this, g_is_ctrl_clicking_this_cycle, pos)) {
@@ -2394,6 +2735,54 @@ bool MyScene::fix_mouseReleaseEvent(radium::MouseCycleEvent &event){
 DEFINE_ATOMIC(bool, g_show_cpu_usage_in_mixer) = false;
 
 radium::MixerWidget *g_mixer_widget = NULL;
+
+static float get_chip_output_db(const Chip *chip){
+  if (chip == NULL)
+    return 0.0f;
+
+  SoundPlugin *plugin = SP_get_plugin(chip->_sound_producer);
+  if (plugin == NULL || plugin->type->num_outputs <= 0)
+    return 0.0f;
+
+  float db = MIN_DB;
+  for(int ch=0; ch<plugin->type->num_outputs; ch++)
+    db = R_MAX(db, plugin->output_volume_peaks.decaying_dbs_10x[ch]);
+  return db;
+}
+
+static void maybe_schedule_update_ghost_connection_peak(SuperConnection *connection, const Chip *source_chip){
+  if (connection == NULL || connection->_is_event_connection)
+    return;
+
+  float db = get_chip_output_db(source_chip);
+  constexpr double gakk = 0.05;
+  if (fabs(db - connection->_last_displayed_db_peak) > gakk){
+    connection->_last_displayed_db_peak = db;
+    connection->schedule_update_shape(false, true);
+  }
+}
+
+static void update_ghost_connection_peaks(void){
+  MyScene *scene = &g_mixer->scene;
+
+  if (scene->_current_connection != NULL) {
+    const Chip *source_chip = scene->_current_from_chip.data() != NULL
+      ? scene->_current_from_chip.data()
+      : scene->_current_connection->_peak_source_chip.data();
+    maybe_schedule_update_ghost_connection_peak(scene->_current_connection, source_chip);
+    scene->_current_connection->apply_update_shapes();
+  }
+
+  for(SuperConnection *connection : scene->_temp_connection_group){
+    if (connection->_is_event_connection)
+      continue;
+    const Chip *source_chip = connection->_from != NULL
+      ? connection->_from
+      : connection->_peak_source_chip.data();
+    maybe_schedule_update_ghost_connection_peak(connection, source_chip);
+    connection->apply_update_shapes();
+  }
+}
 
 namespace{
   struct MixerWidgetTimer {
@@ -2539,8 +2928,7 @@ namespace{
                   for(auto *connection : chip->_output_audio_connections)
                     maybe_schedule_update_audio_connection(connection, db);
 
-                  if (g_mixer->scene._current_connection != NULL && g_mixer->scene._current_connection->from==chip)
-                    maybe_schedule_update_audio_connection(g_mixer->scene._current_connection, db);
+                  // Temporary drag/ghost connections are updated separately by update_ghost_connection_peaks().
                 }
                 
                 {
@@ -2587,6 +2975,8 @@ namespace{
             }
           }
         }
+
+        update_ghost_connection_peaks();
       }
     }
   };

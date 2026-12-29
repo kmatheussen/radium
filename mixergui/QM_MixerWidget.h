@@ -114,6 +114,8 @@ Chip *MW_get_chip_at(float x, float y, const Chip *except);
 
 void MW_set_selected_chip(Chip *chip);
 
+void MW_chip_about_to_be_deleted(Chip *chip);
+
 
 #endif // __cplusplus
 

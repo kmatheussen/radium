@@ -73,6 +73,7 @@ struct SoundPlugin;
 #include <QGraphicsScene>
 #include <QStyleOptionGraphicsItem>
 #include <QPainter>
+#include <QPointer>
 
 #include "../audio/SoundProducer_proc.h"
 #include "../audio/SoundPlugin_proc.h"
@@ -255,6 +256,10 @@ public:
   enum ColorNums _color_num;
 
   float _last_displayed_db_peak = 0.0f;
+
+  // Used by temporary ghost connections that don't have a real source chip yet
+  // (e.g. when dragging from an input port), so the arrow can still show peak/note info.
+  QPointer<Chip> _peak_source_chip;
   
   Chip *_from; // Note: If we ever need to set this variable after constructor (we currently don't), we also need to ensure that the new from-chip doesn't have more than one PLUGIN connection.
   Chip *_to;
@@ -330,16 +335,18 @@ public:
   QColor getColor(void) const {
     QColor col = get_qcolor(_color_num);
 
-    if (_from==NULL)
+    const Chip *from_chip = _from != NULL ? _from : _peak_source_chip.data();
+
+    if (from_chip==NULL)
       return col;
     
-    int intencity = ATOMIC_GET_RELAXED(CHIP_get_patch(_from)->visual_note_intencity);
+    int intencity = ATOMIC_GET_RELAXED(CHIP_get_patch(from_chip)->visual_note_intencity);
 
     if (!_is_event_connection) {
 
-      struct SoundPlugin *plugin = SP_get_plugin(_from->_sound_producer);
+      struct SoundPlugin *plugin = SP_get_plugin(from_chip->_sound_producer);
       
-      if (plugin->type->num_outputs > 0){
+      if (plugin != NULL && plugin->type->num_outputs > 0){
         
         float db = _last_displayed_db_peak;
         
@@ -800,8 +807,14 @@ extern void CHIP_get_note_indicator_coordinates(int &x1, int &y1, int &x2, int &
 extern void CHIP_kick_left(Chip *chip);
 extern void CHIP_kick_right(Chip *chip);
 
+struct ChipConnection{
+  QPointer<Chip> from;
+  QPointer<Chip> to;
+};
+
 extern Chip *find_chip_for_plugin(const QGraphicsScene *scene, const SoundPlugin *plugin);
 extern bool CHIP_connect_chips(QGraphicsScene *scene, Chip *from, Chip *to, ConnectionType connection_type);
+extern bool CHIP_connect_chips(QGraphicsScene *scene, const std::vector<ChipConnection> &connections, ConnectionType connection_type);
 extern bool CHIP_connect_chips(QGraphicsScene *scene, SoundPlugin *from, SoundPlugin *to, ConnectionType connection_type);
 extern bool CHIP_disconnect_chips(QGraphicsScene *scene, Chip *from, Chip *to);
 extern bool CHIPS_are_connected(const Chip *from, const Chip *to);
@@ -819,6 +832,7 @@ extern bool CONNECTION_can_connect(struct Patch *source, struct Patch *target);
 extern void CONNECTION_update(struct Patch *source, struct Patch *target);
   
 extern bool CHIP_econnect_chips(QGraphicsScene *scene, Chip *from, Chip *to);
+extern bool CHIP_econnect_chips(QGraphicsScene *scene, const std::vector<ChipConnection> &connections);
 extern bool CHIP_econnect_chips(QGraphicsScene *scene, SoundPlugin *from, SoundPlugin *to);
 
 extern void CHIP_connect_left(QGraphicsScene *scene, Chip *left_chip, Chip *right_chip);

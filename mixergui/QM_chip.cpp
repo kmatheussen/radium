@@ -68,6 +68,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA. */
 #include <set>
 
 #include "../common/nsmtracker.h"
+#include "../common/visual_proc.h"
 #include "../common/hashmap_proc.h"
 #include "../common/undo.h"
 #include "../common/instruments_proc.h"
@@ -1157,6 +1158,84 @@ bool CHIP_connect_chips(QGraphicsScene *scene, Chip *from, Chip *to, ConnectionT
   return CONNECTIONS_apply_changes(scene, changes::Connect(from, to, connection_type));
 }
 
+static void filter_chip_connections(const std::vector<ChipConnection> &connections,
+                                    bool is_event,
+                                    std::vector<ChipConnection> &valid_connections,
+                                    bool *skipped_recursive){
+  valid_connections.clear();
+  *skipped_recursive = false;
+
+  for(const auto &connection : connections){
+    Chip *from = connection.from.data();
+    Chip *to = connection.to.data();
+
+    if (from==NULL || to==NULL || from==to)
+      continue;
+
+    if (is_event) {
+      if (CHIPS_are_econnected(from, to))
+        continue;
+    } else {
+      if (from->_num_outputs==0 || to->_num_inputs==0)
+        continue;
+      if (CHIPS_are_connected(from, to))
+        continue;
+    }
+
+    if (!CONNECTION_can_connect(from, to)) {
+      *skipped_recursive = true;
+      continue;
+    }
+
+    bool is_duplicate = false;
+    for(const auto &valid : valid_connections){
+      if (valid.from.data()==from && valid.to.data()==to) {
+        is_duplicate = true;
+        break;
+      }
+    }
+
+    if (!is_duplicate)
+      valid_connections.push_back(connection);
+  }
+}
+
+static void show_recursive_graph_message_if_necessary(bool skipped_recursive){
+  if (skipped_recursive)
+    GFX_Message(NULL, "Recursive graphs are not automatically supported. Use the Send and Receive objects to create a recursive connection.\n");
+}
+
+bool CHIP_connect_chips(QGraphicsScene *scene, const std::vector<ChipConnection> &connections, ConnectionType connection_type){
+  std::vector<ChipConnection> valid_connections;
+  bool skipped_recursive = false;
+
+  filter_chip_connections(connections, false, valid_connections, &skipped_recursive);
+  if (skipped_recursive) {
+    show_recursive_graph_message_if_necessary(true);
+    // The message box runs a nested event loop, so chips or connections may have changed.
+    filter_chip_connections(connections, false, valid_connections, &skipped_recursive);
+  }
+
+  if (valid_connections.empty())
+    return false;
+
+  changes::AudioGraph changes;
+  for(const auto &connection : valid_connections){
+    Chip *from = connection.from.data();
+    Chip *to = connection.to.data();
+    if (from == NULL || to == NULL) {
+      R_ASSERT_NON_RELEASE(false);
+      continue;
+    }
+    changes.add(from, to, -1.0, radium::EnableType::DONT_CHANGE, connection_type);
+  }
+
+  if (changes.to_add.isEmpty())
+    return false;
+
+  return CONNECTIONS_apply_changes(scene, changes);
+}
+
 bool CHIP_disconnect_chips(QGraphicsScene *scene, Chip *from, Chip *to){  
   return CONNECTIONS_apply_changes(scene, changes::Disconnect(from, to));
 }
@@ -1300,6 +1379,32 @@ bool CHIP_econnect_chips(QGraphicsScene *scene, Chip *from, Chip *to){
   
   scene->addItem(econnection);
   return true;
+}
+
+bool CHIP_econnect_chips(QGraphicsScene *scene, const std::vector<ChipConnection> &connections){
+  std::vector<ChipConnection> valid_connections;
+  bool skipped_recursive = false;
+
+  filter_chip_connections(connections, true, valid_connections, &skipped_recursive);
+  if (skipped_recursive) {
+    show_recursive_graph_message_if_necessary(true);
+    // The message box runs a nested event loop, so chips or connections may have changed.
+    filter_chip_connections(connections, true, valid_connections, &skipped_recursive);
+  }
+
+  bool added_connection = false;
+  for(const auto &connection : valid_connections){
+    Chip *from = connection.from.data();
+    Chip *to = connection.to.data();
+    if (from == NULL || to == NULL) {
+      R_ASSERT_NON_RELEASE(false);
+      continue;
+    }
+    if (CHIP_econnect_chips(scene, from, to))
+      added_connection = true;
+  }
+
+  return added_connection;
 }
 
 bool CHIP_econnect_chips(QGraphicsScene *scene, SoundPlugin *from, SoundPlugin *to){
@@ -1515,10 +1620,11 @@ void CONNECTION_update(struct Patch *source, struct Patch *target){
 }
 
 static float get_connection_note_intencity(const SuperConnection *connection){
-  if (connection->_from==NULL)
+  const Chip *from_chip = connection->_from != NULL ? connection->_from : connection->_peak_source_chip.data();
+  if (from_chip==NULL)
     return 0.0;
   
-  int intencity = ATOMIC_GET_RELAXED(CHIP_get_patch(connection->_from)->visual_note_intencity);
+  int intencity = ATOMIC_GET_RELAXED(CHIP_get_patch(from_chip)->visual_note_intencity);
 
   float min_intencity = MAX_NOTE_INTENCITY * 4.0 / 5.0;
   
@@ -1533,7 +1639,7 @@ static float get_connection_note_intencity(const SuperConnection *connection){
 static QColor get_arrow_color(const SuperConnection *connection, const QColor &connection_color){
   const QColor &col = connection_color;
   
-  const Chip *from = connection->_from;
+  const Chip *from = connection->_from != NULL ? connection->_from : connection->_peak_source_chip.data();
   
   if (from==NULL)
     return col;
@@ -1974,6 +2080,7 @@ Chip::~Chip(){
 void CHIP_delete(Patch *patch){
   Chip *chip = CHIP_get(get_scene(g_mixer_widget), patch);
   printf("     Deleting chip %p (%s)\n",chip,CHIP_get_patch(chip)->name);
+  MW_chip_about_to_be_deleted(chip);
   delete chip;
 }
 
