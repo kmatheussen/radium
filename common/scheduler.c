@@ -187,9 +187,15 @@ void SCHEDULER_add_event(struct SeqTrack *seqtrack, int64_t seq_time, SchedulerC
   // has already been called for this audio block.
   // (Q: why not do this for events genereated by the editor too?
   //  A: Because priority would be lost. Effects could run after notes, "note on" events could run before "note off" events, and so forth)
-  if (false==pc->is_treating_editor_events && seq_time < seqtrack->end_time) {
-    callback(seqtrack, seq_time, args);
-    return;
+  if (false==pc->is_treating_editor_events && seq_time < seqtrack->end_time)
+  {
+	  if (pc->playtype==PLAYSONG && SEQUENCER_is_looping() && seq_time >= SEQUENCER_get_loop_end())
+		  // Don't treat events in this blocks placed on or after sequencer loop end position.
+		  return;
+	  
+	  callback(seqtrack, seq_time, args);
+	  
+	  return;
   }
 
   //printf("About to add event. Queue size: %d\n", seqtrack->scheduler->queue_size);
@@ -258,6 +264,8 @@ bool SCHEDULER_called_per_block(struct SeqTrack *seqtrack, double reltime){
   double end_time_f = scheduler->current_time + reltime;
   int64_t end_time = end_time_f;
 
+  const bool use_loop_end = pc->playtype==PLAYSONG && SEQUENCER_is_looping();
+  const int64_t loop_end = use_loop_end ? SEQUENCER_get_loop_end() : 0;
   
   //printf("   called per block. start_time: %f. reltime: %f\n",seqtrack->start_time/44100.0, reltime);
   //printf("  called_per_block. end_time: %d. seqtrack->start_time: %f\n",(int)end_time, seqtrack->start_time);
@@ -279,6 +287,10 @@ bool SCHEDULER_called_per_block(struct SeqTrack *seqtrack, double reltime){
     //printf("   Sched. Now: %d,  first event: %d. Seqtrack: %p\n", (int)end_time, (int)event_time, seqtrack);
 
     if(event_time < end_time){
+
+      // Events at or after loop end belong outside the loop and must not be played.
+      if (use_loop_end && event->seq_time >= loop_end)
+        break;
       
       remove_first_event(scheduler);
 
