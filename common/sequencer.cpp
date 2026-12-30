@@ -4082,6 +4082,13 @@ hash_t *SEQUENCER_get_state(void /*bool get_old_format*/){
   return state;
 }
 
+static int64_t convert_time_from_state_samplerate(int64_t time, double state_samplerate){
+  if (state_samplerate <= 0)
+    return time;
+
+  return (int64_t)round((double)time * (double)pc->pfreq / state_samplerate);
+}
+
 static double find_samplerate_in_old_song_state(hash_t *song_state){
   int num_seqtracks = HASH_get_array_size(song_state, "seqtracks");
   R_ASSERT_RETURN_IF_FALSE2(num_seqtracks > 0, -1);
@@ -4109,6 +4116,8 @@ static double find_samplerate_in_old_song_state(hash_t *song_state){
 void SEQUENCER_create_from_state(hash_t *state, struct Song *song){
 
   g_curr_seqtrack_under_mouse = -1;
+
+  double state_samplerate = -1.0;
 
   {
     SEQUENCER_ScopedGfxDisable gfx_disable;
@@ -4149,8 +4158,6 @@ void SEQUENCER_create_from_state(hash_t *state, struct Song *song){
     
     //printf("        CREATING FROM STATE\n");
 
-    
-    double state_samplerate;
     
     if (HASH_has_key(state, "samplerate"))
       state_samplerate = HASH_get_float(state, "samplerate");
@@ -4295,8 +4302,10 @@ void SEQUENCER_create_from_state(hash_t *state, struct Song *song){
       g_sequencer_grid_enabled = HASH_get_bool(state, "grid_enabled");
     
     if(HASH_has_key(state, "loop_start")) {
-      ATOMIC_SET(song->looping.start, HASH_get_int(state, "loop_start"));
-      ATOMIC_SET(song->looping.end, HASH_get_int(state, "loop_end"));
+      int64_t loop_start = convert_time_from_state_samplerate(HASH_get_int(state, "loop_start"), state_samplerate);
+      int64_t loop_end = convert_time_from_state_samplerate(HASH_get_int(state, "loop_end"), state_samplerate);
+      ATOMIC_SET(song->looping.start, loop_start);
+      ATOMIC_SET(song->looping.end, R_MAX(loop_start + 1, loop_end));
       ATOMIC_SET(song->looping.enabled, HASH_get_bool(state, "looping_enabled"));
     } else {
       ATOMIC_SET(song->looping.start, 0);
@@ -4305,8 +4314,10 @@ void SEQUENCER_create_from_state(hash_t *state, struct Song *song){
     }
 
     if(HASH_has_key(state, "punch_start")) {
-      ATOMIC_SET(song->punching.start, HASH_get_int(state, "punch_start"));
-      ATOMIC_SET(song->punching.end, HASH_get_int(state, "punch_end"));
+      int64_t punch_start = convert_time_from_state_samplerate(HASH_get_int(state, "punch_start"), state_samplerate);
+      int64_t punch_end = convert_time_from_state_samplerate(HASH_get_int(state, "punch_end"), state_samplerate);
+      ATOMIC_SET(song->punching.start, punch_start);
+      ATOMIC_SET(song->punching.end, R_MAX(punch_start + 1, punch_end));
       ATOMIC_SET(song->punching.enabled, HASH_get_bool(state, "punching_enabled"));
     } else {
       ATOMIC_SET(song->punching.start, 0);
@@ -4322,8 +4333,8 @@ void SEQUENCER_create_from_state(hash_t *state, struct Song *song){
 
   if(true || g_is_loading)
     if (HASH_has_key(state, "visible_start"))
-      SEQUENCER_set_visible_start_and_end_time(HASH_get_int(state, "visible_start"),
-                                               HASH_get_int(state, "visible_end")
+      SEQUENCER_set_visible_start_and_end_time(convert_time_from_state_samplerate(HASH_get_int(state, "visible_start"), state_samplerate),
+                                               convert_time_from_state_samplerate(HASH_get_int(state, "visible_end"), state_samplerate)
                                                );
 
   int64_t new_curr_seqblock_id = -1;
